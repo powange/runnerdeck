@@ -95,6 +95,30 @@ impl Exec for SystemExec {
     }
 }
 
+/// Résumé lisible d'une commande pour un message d'erreur : les scripts `bash -c` sont remplacés
+/// par « (script) » et les arguments longs sont tronqués.
+pub fn summarize(program: &str, args: &[String]) -> String {
+    let mut out = vec![program.to_owned()];
+    let mut skip_script = false;
+    for a in args {
+        if skip_script {
+            out.push("(script)".into());
+            skip_script = false;
+            continue;
+        }
+        if a == "-c" {
+            skip_script = true;
+        }
+        let one_line = a.replace(['\n', '\r'], " ");
+        out.push(if one_line.chars().count() > 60 {
+            format!("{}…", one_line.chars().take(60).collect::<String>())
+        } else {
+            one_line
+        });
+    }
+    out.join(" ")
+}
+
 /// Exécute et transforme un code de retour non nul en erreur lisible (masquée).
 pub async fn run_checked(
     exec: &dyn Exec,
@@ -120,7 +144,7 @@ pub async fn run_checked(
             .collect::<Vec<_>>()
             .join("\n");
         Err(Error::Command {
-            command: redact(&format!("{program} {}", args.join(" "))),
+            command: redact(&summarize(program, args)),
             code: out.code,
             stderr: redact(tail.trim()),
         })
@@ -206,6 +230,27 @@ mod tests {
             b.extend_from_slice(&u.to_le_bytes());
         }
         assert_eq!(decode_text(&b), "Ubuntu-24.04\r\n");
+    }
+
+    #[test]
+    fn resume_des_commandes() {
+        let args: Vec<String> = [
+            "-d",
+            "Ubuntu",
+            "--exec",
+            "bash",
+            "-c",
+            "echo a\necho b",
+            "bash",
+            "x",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            summarize("wsl.exe", &args),
+            "wsl.exe -d Ubuntu --exec bash -c (script) bash x"
+        );
     }
 
     #[test]

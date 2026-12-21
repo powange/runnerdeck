@@ -60,6 +60,11 @@ async function checkPrereqs() {
   }
   finally { checking.value = false }
 }
+async function setDockerMode(mode: 'engine' | 'desktop') {
+  if (!settings.value) return
+  settings.value = await call<Settings>('settings_set', { settings: { ...settings.value, docker_mode: mode } })
+}
+
 async function setupDocker() {
   if (!settings.value?.wsl_distro) return
   checking.value = true
@@ -184,6 +189,26 @@ const canNext = computed(() => {
                 <UButton icon="i-lucide-refresh-cw" size="sm" color="neutral" variant="ghost" :loading="checking" @click="checkPrereqs" />
               </div>
             </template>
+            <URadioGroup
+              :model-value="settings.docker_mode"
+              orientation="horizontal"
+              legend="Docker utilisé par les runners"
+              class="mb-4"
+              :items="[
+                { label: 'Docker Desktop (Windows)', value: 'desktop' },
+                { label: 'Docker Engine dans la distribution', value: 'engine' },
+              ]"
+              @update:model-value="(v: string) => setDockerMode(v as 'engine' | 'desktop')"
+            />
+            <UAlert
+              v-if="prereqs && !desktop && !prereqs.docker_installed && prereqs.docker_usable"
+              color="info"
+              variant="subtle"
+              icon="i-lucide-info"
+              title="Docker Desktop répond déjà dans cette distribution"
+              description="Pas besoin d'installer Docker Engine : choisis « Docker Desktop » ci-dessus."
+              class="mb-4"
+            />
             <ul v-if="prereqs" class="space-y-2 text-sm">
               <li v-for="item in checks" :key="item.label" class="flex items-center gap-2">
                 <UIcon :name="item.ok ? 'i-lucide-circle-check' : 'i-lucide-circle-x'" :class="item.ok ? 'text-success' : 'text-error'" class="size-4" />

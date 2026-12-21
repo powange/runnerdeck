@@ -48,13 +48,28 @@ async fn bash(
     positional: &[&str],
     stdin: Option<&[u8]>,
 ) -> Result<Output> {
-    run_checked(
-        exec,
-        WSL,
-        &args(distro, user, cd, script, positional),
-        stdin,
-    )
-    .await
+    let a = args(distro, user, cd, script, positional);
+    match run_checked(exec, WSL, &a, stdin).await {
+        // Le service WSL ne répond pas toujours du premier coup (réveil de la VM, appels simultanés) :
+        // une seconde tentative après une courte pause suffit en général.
+        Err(Error::Command { stderr, .. }) if is_wsl_service_hiccup(&stderr) => {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            run_checked(exec, WSL, &a, stdin).await.map_err(|e| match e {
+                Error::Command { stderr, .. } if is_wsl_service_hiccup(&stderr) => Error::Wsl(
+                    "le service WSL ne répond pas. Ferme les terminaux WSL bloqués ou lance « wsl --shutdown », puis réessaie.".into(),
+                ),
+                e => e,
+            })
+        }
+        r => r,
+    }
+}
+
+/// Erreurs du service WSL lui-même (pas du script) : délai dépassé, service indisponible.
+fn is_wsl_service_hiccup(stderr: &str) -> bool {
+    stderr.contains("Wsl/Service")
+        || stderr.contains("WSAETIMEDOUT")
+        || stderr.contains("E_UNEXPECTED")
 }
 
 pub fn validate_name(name: &str) -> Result<()> {
@@ -625,6 +640,25 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(s, "actions.runner.powange-app.pc-wsl-1.service");
+    }
+
+    #[tokio::test]
+    async fn nouvelle_tentative_si_wsl_ne_repond_pas() {
+        let n = std::sync::atomic::AtomicUsize::new(0);
+        let m = MockExec::new(move |_| {
+            if n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                crate::exec::Output {
+                    code: Some(-1),
+                    stdout: vec![],
+                    stderr: b"Code d'erreur : Wsl/Service/WSAETIMEDOUT".to_vec(),
+                }
+            } else {
+                MockExec::ok("systemd=1\n")
+            }
+        });
+        let p = prereqs(&m, "Ubuntu").await.unwrap();
+        assert!(p.systemd);
+        assert_eq!(m.calls().len(), 2);
     }
 
     #[test]
