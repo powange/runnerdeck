@@ -38,6 +38,14 @@ async function checkPrereqs() {
   }
   finally { checking.value = false }
 }
+async function setupDocker() {
+  if (!settings.value?.wsl_distro) return
+  checking.value = true
+  try {
+    prereqs.value = await call<Prereqs>('wsl_setup_docker', { distro: settings.value.wsl_distro })
+  }
+  finally { checking.value = false }
+}
 async function prepare() {
   if (!settings.value?.wsl_distro) return
   checking.value = true
@@ -154,16 +162,37 @@ const canNext = computed(() => {
                 <UButton icon="i-lucide-refresh-cw" size="sm" color="neutral" variant="ghost" :loading="checking" @click="checkPrereqs" />
               </div>
             </template>
-            <ul v-if="prereqs" class="space-y-1 text-sm">
-              <li><UIcon :name="prereqs.systemd ? 'i-lucide-check' : 'i-lucide-x'" /> systemd actif</li>
-              <li><UIcon :name="prereqs.docker ? 'i-lucide-check' : 'i-lucide-x'" /> Docker Engine actif</li>
-              <li><UIcon :name="prereqs.runner_user ? 'i-lucide-check' : 'i-lucide-x'" /> Utilisateur « runner »</li>
-              <li><UIcon :name="prereqs.runner_in_docker_group ? 'i-lucide-check' : 'i-lucide-x'" /> « runner » dans le groupe docker</li>
+            <ul v-if="prereqs" class="space-y-2 text-sm">
+              <li v-for="item in [
+                { ok: prereqs.systemd, label: 'systemd actif' },
+                { ok: prereqs.docker_installed, label: 'Docker Engine installé' },
+                { ok: prereqs.docker, label: 'Docker Engine démarré' },
+                { ok: prereqs.runner_user, label: 'Utilisateur « runner »' },
+                { ok: prereqs.runner_in_docker_group, label: '« runner » dans le groupe docker' },
+              ]" :key="item.label" class="flex items-center gap-2">
+                <UIcon :name="item.ok ? 'i-lucide-circle-check' : 'i-lucide-circle-x'" :class="item.ok ? 'text-success' : 'text-error'" class="size-4" />
+                {{ item.label }}
+              </li>
             </ul>
             <p v-if="prereqs && !prereqs.systemd" class="mt-3 text-sm text-muted">
               Active systemd : ajoute <code>[boot]</code> puis <code>systemd=true</code> dans <code>/etc/wsl.conf</code>,
               puis lance <code>wsl --shutdown</code> dans PowerShell.
             </p>
+            <div v-if="prereqs && prereqs.systemd && (!prereqs.docker_installed || !prereqs.docker)" class="mt-3 space-y-2">
+              <p v-if="!prereqs.docker_installed" class="text-sm text-muted">
+                Docker Engine n'est pas installé dans la distribution. L'appli peut l'installer avec le script officiel
+                de Docker (get.docker.com), puis le démarrer et l'activer au démarrage de WSL.
+              </p>
+              <p v-else class="text-sm text-muted">
+                Docker Engine est installé mais arrêté. L'appli peut le démarrer et l'activer au démarrage de WSL.
+              </p>
+              <UButton
+                :label="prereqs.docker_installed ? 'Démarrer Docker Engine' : 'Installer Docker Engine'"
+                icon="i-lucide-container"
+                :loading="checking"
+                @click="setupDocker"
+              />
+            </div>
             <template v-if="prereqs && prereqs.systemd && (!prereqs.runner_user || !prereqs.runner_in_docker_group)" #footer>
               <UButton label="Préparer la distribution" icon="i-lucide-wand-sparkles" :loading="checking" @click="prepare" />
             </template>

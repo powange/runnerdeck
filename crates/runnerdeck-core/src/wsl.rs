@@ -130,6 +130,8 @@ pub async fn distros(exec: &dyn Exec) -> Result<Vec<String>> {
 pub struct Prereqs {
     /// systemd est le processus 1 (`systemd=true` dans /etc/wsl.conf).
     pub systemd: bool,
+    /// Docker Engine est installé (`dockerd` présent).
+    pub docker_installed: bool,
     /// Le service docker est actif.
     pub docker: bool,
     /// L'utilisateur `runner` existe.
@@ -140,13 +142,18 @@ pub struct Prereqs {
 
 impl Prereqs {
     pub fn ready(&self) -> bool {
-        self.systemd && self.docker && self.runner_user && self.runner_in_docker_group
+        self.systemd
+            && self.docker_installed
+            && self.docker
+            && self.runner_user
+            && self.runner_in_docker_group
     }
 }
 
 const PREREQS_SCRIPT: &str = r#"
 b() { if "$@" >/dev/null 2>&1; then echo 1; else echo 0; fi; }
 echo "systemd=$(b test "$(ps -p 1 -o comm=)" = systemd)"
+echo "dockerbin=$(b command -v dockerd)"
 echo "docker=$(b systemctl is-active --quiet docker)"
 echo "user=$(b id -u runner)"
 echo "group=$(b sh -c 'id -nG runner | tr " " "\n" | grep -qx docker')"
@@ -162,6 +169,7 @@ pub async fn prereqs(exec: &dyn Exec, distro: &str) -> Result<Prereqs> {
         let v = v == "1";
         match k {
             "systemd" => p.systemd = v,
+            "dockerbin" => p.docker_installed = v,
             "docker" => p.docker = v,
             "user" => p.runner_user = v,
             "group" => p.runner_in_docker_group = v,
@@ -192,6 +200,27 @@ pub async fn prepare(exec: &dyn Exec, distro: &str) -> Result<()> {
         None,
     )
     .await?;
+    Ok(())
+}
+
+const DOCKER_SCRIPT: &str = r#"
+set -e
+if ! command -v dockerd >/dev/null 2>&1; then
+  if ! command -v curl >/dev/null 2>&1; then
+    apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates
+  fi
+  # Script d'installation officiel de Docker Engine (dépôt apt de Docker).
+  curl -fsSL https://get.docker.com -o /tmp/get-docker.sh
+  sh /tmp/get-docker.sh >/dev/null
+  rm -f /tmp/get-docker.sh
+fi
+systemctl enable --now docker >/dev/null
+if id -u runner >/dev/null 2>&1; then usermod -aG docker runner; fi
+"#;
+
+/// Installe Docker Engine s'il manque (script officiel get.docker.com), puis l'active et le démarre.
+pub async fn setup_docker(exec: &dyn Exec, distro: &str) -> Result<()> {
+    bash(exec, distro, "root", None, DOCKER_SCRIPT, &[], None).await?;
     Ok(())
 }
 
@@ -485,9 +514,10 @@ mod tests {
 
     #[tokio::test]
     async fn lecture_des_prerequis() {
-        let m = MockExec::new(|_| MockExec::ok("systemd=1\ndocker=1\nuser=0\ngroup=0\n"));
+        let m =
+            MockExec::new(|_| MockExec::ok("systemd=1\ndockerbin=1\ndocker=1\nuser=0\ngroup=0\n"));
         let p = prereqs(&m, "Ubuntu").await.unwrap();
-        assert!(p.systemd && p.docker && !p.runner_user && !p.ready());
+        assert!(p.systemd && p.docker_installed && p.docker && !p.runner_user && !p.ready());
     }
 
     #[tokio::test]

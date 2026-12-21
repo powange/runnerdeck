@@ -27,6 +27,7 @@ export interface RepoInfo {
 
 export interface Prereqs {
   systemd: boolean
+  docker_installed: boolean
   docker: boolean
   runner_user: boolean
   runner_in_docker_group: boolean

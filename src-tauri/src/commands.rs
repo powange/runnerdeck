@@ -145,6 +145,12 @@ pub async fn wsl_prepare(state: State<'_, AppState>, distro: String) -> R<Prereq
     Ok(wsl::prereqs(&state.exec, &distro).await?)
 }
 
+#[tauri::command]
+pub async fn wsl_setup_docker(state: State<'_, AppState>, distro: String) -> R<Prereqs> {
+    wsl::setup_docker(&state.exec, &distro).await?;
+    Ok(wsl::prereqs(&state.exec, &distro).await?)
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Settings {
     wsl_distro: Option<String>,

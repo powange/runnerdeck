@@ -85,6 +85,7 @@ pub fn run() {
             commands::wsl_distros,
             commands::wsl_prereqs,
             commands::wsl_prepare,
+            commands::wsl_setup_docker,
             commands::settings_get,
             commands::settings_set,
             commands::suggest_names,
