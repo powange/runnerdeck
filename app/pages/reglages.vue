@@ -2,6 +2,7 @@
 import type { Settings } from '~/types'
 
 const { call } = useBackend()
+const updater = useUpdater()
 const toast = useToast()
 
 const account = ref<{ login: string } | null>(null)
@@ -67,6 +68,30 @@ async function saveSettings() {
             </UFormField>
             <UButton type="submit" label="Enregistrer" :loading="saving" :disabled="!token" />
           </form>
+        </UCard>
+
+        <UCard>
+          <template #header>
+            Mises à jour de l'appli
+          </template>
+          <div class="flex items-center justify-between gap-4">
+            <div class="text-sm">
+              <p>Version installée : <strong>{{ updater.current.value || '…' }}</strong></p>
+              <p v-if="updater.available.value">
+                Version {{ updater.available.value.version }} disponible.
+              </p>
+              <p v-else-if="!updater.checking.value && !updater.lastError.value" class="text-muted">
+                L'appli vérifie seule toutes les 6 heures.
+              </p>
+              <p v-if="updater.lastError.value" class="text-error">
+                Vérification impossible : {{ updater.lastError.value }}
+              </p>
+            </div>
+            <div class="flex gap-2">
+              <UButton label="Rechercher" color="neutral" variant="outline" :loading="updater.checking.value" @click="updater.checkNow" />
+              <UButton v-if="updater.available.value" label="Installer et redémarrer" :loading="updater.installing.value" @click="updater.installNow" />
+            </div>
+          </div>
         </UCard>
 
         <UCard v-if="settings">

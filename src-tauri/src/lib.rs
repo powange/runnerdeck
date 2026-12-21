@@ -44,6 +44,8 @@ pub fn run() {
             tray::show_main(app)
         }))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             let paths = app.path();
             let config_path = paths.app_config_dir()?.join("config.toml");

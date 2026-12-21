@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "RunnerDeck",
-  "version": "0.1.0",
   "identifier": "fr.powange.runnerdeck",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -27,7 +26,26 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"]
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM4Q0MxQTIxM0ZGQTU0QzgKUldUSVZQby9JUnJNT0YwY2ovVFhGZDF5cXBBVWR0UmUyVWNYRlZOcGllYzNqS2lKTnNIRTd0ODEK",
+      "endpoints": [
+        "https://github.com/powange/runnerdeck/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

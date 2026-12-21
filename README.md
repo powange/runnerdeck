@@ -70,9 +70,25 @@ cargo test -p runnerdeck-core
 
 La CI construit l'installateur Windows à chaque push sur `main` (artefact « RunnerDeck-installateur »).
 
+## Mises à jour automatiques
+
+L'appli vérifie au démarrage puis toutes les 6 heures s'il existe une version plus récente
+(`latest.json` de la dernière release GitHub). Si oui, un bandeau propose « Installer et redémarrer ».
+La mise à jour est signée : l'appli refuse tout paquet qui n'est pas signé par la clé du projet.
+Les runners ne sont pas interrompus, ce sont des services indépendants de l'appli.
+
+Conditions :
+
+- le dépôt doit être **public**, sinon l'appli ne peut pas lire les releases ;
+- les secrets `TAURI_SIGNING_PRIVATE_KEY` et `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` doivent être définis.
+
+Publier une version : monter `version` dans `Cargo.toml` (workspace) et `package.json`, committer,
+puis `git tag v0.2.0 && git push origin v0.2.0`. Le workflow « Release » construit l'installateur
+signé et publie la release avec `latest.json`.
+
 ## Suite prévue
 
 - v0.2 : runner Windows natif sous compte `gh-runner` sans droits admin, auxiliaire UAC.
 - v0.3 : job en cours (workflow, job, durée), aperçu au clic sur l'icône, notification d'échec.
-- v0.4 : mises à jour automatiques de l'appli, démarrage avec Windows.
+- v0.4 : démarrage avec Windows, mise à jour de `actions/runner`.
 - v1.0 : mode jeu, limites de ressources WSL.

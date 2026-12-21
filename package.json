@@ -1,6 +1,6 @@
 {
   "name": "runnerdeck",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -15,7 +15,9 @@
     "@tauri-apps/plugin-opener": "^2",
     "nuxt": "^4.7.1",
     "tailwindcss": "^4",
-    "vue": "^3.5"
+    "vue": "^3.5",
+    "@tauri-apps/plugin-updater": "^2.14.1",
+    "@tauri-apps/plugin-process": "^2.4.0"
   },
   "devDependencies": {
     "@iconify-json/lucide": "^1.2.168",
