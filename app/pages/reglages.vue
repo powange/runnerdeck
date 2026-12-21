@@ -81,8 +81,14 @@ async function saveSettings() {
                 Version {{ updater.available.value.version }} disponible.
               </p>
               <p v-else-if="!updater.checking.value && !updater.lastError.value" class="text-muted">
-                L'appli vérifie seule toutes les 6 heures.
+                L'appli vérifie seule toutes les heures.
               </p>
+              <USwitch
+                v-model="updater.auto.value"
+                class="mt-3"
+                label="Installer automatiquement"
+                description="Attend qu'aucun runner créé par l'appli n'exécute de job, puis installe et redémarre l'appli."
+              />
               <p v-if="updater.lastError.value" class="text-error">
                 {{ updater.errorKind.value === 'install' ? 'Installation impossible' : 'Vérification impossible' }} : {{ updater.lastError.value }}
               </p>
