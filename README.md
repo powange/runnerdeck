@@ -110,8 +110,11 @@ La CI construit l'installateur Windows à chaque push sur `main` (artefact « Ru
 
 ## Mises à jour automatiques
 
-L'appli vérifie au démarrage puis toutes les 6 heures s'il existe une version plus récente
-(`latest.json` de la dernière release GitHub). Si oui, un bandeau propose « Installer et redémarrer ».
+L'appli vérifie au démarrage puis toutes les heures s'il existe une version plus récente
+(`latest.json` de la dernière release GitHub). Avec « Installer automatiquement » (réglages, activé
+par défaut), elle télécharge la mise à jour, attend qu'aucun runner créé par l'appli n'exécute de
+job, puis l'installe et redémarre. Sinon, ou pour ne pas attendre, le bandeau propose
+« Installer et redémarrer ».
 La mise à jour est signée : l'appli refuse tout paquet qui n'est pas signé par la clé du projet.
 Les runners ne sont pas interrompus, ce sont des services indépendants de l'appli.
 
