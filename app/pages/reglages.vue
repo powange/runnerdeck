@@ -84,7 +84,7 @@ async function saveSettings() {
                 L'appli vérifie seule toutes les 6 heures.
               </p>
               <p v-if="updater.lastError.value" class="text-error">
-                Vérification impossible : {{ updater.lastError.value }}
+                {{ updater.errorKind.value === 'install' ? 'Installation impossible' : 'Vérification impossible' }} : {{ updater.lastError.value }}
               </p>
             </div>
             <div class="flex gap-2">
