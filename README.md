@@ -18,7 +18,8 @@ arrêter des runners, sans ligne de commande.
 - Suppression propre : service, désenregistrement GitHub (`config.sh remove`, ou l'API en repli), fichiers.
 - Démarrer et arrêter un runner, ou tous.
 - Journal systemd de chaque runner.
-- Job en cours de chaque runner occupé (workflow, job, branche, durée), avec un lien vers GitHub.
+- Sous chaque runner occupé, une deuxième ligne donne le job en cours (workflow, job, branche) et
+  depuis combien de temps il tourne, avec un lien vers GitHub.
   Pour un runner d'organisation, l'appli cherche le job dans les 15 dépôts poussés le plus récemment.
 - Icône dans la barre des tâches : infobulle « N occupés / M libres », menu rapide.
   Fermer la fenêtre la cache ; les runners tournent de toute façon comme services.

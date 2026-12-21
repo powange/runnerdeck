@@ -3,7 +3,7 @@ import { h, resolveComponent } from 'vue'
 import type { TableColumn, DropdownMenuItem } from '@nuxt/ui'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { openUrl } from '@tauri-apps/plugin-opener'
-import type { GuardState, RunnerView, RunnersUpdate } from '~/types'
+import type { GuardState, JobInfo, RunnerView, RunnersUpdate } from '~/types'
 import { KIND_LABEL, STATUS_COLOR, STATUS_LABEL, elapsedSince, tokenWarning } from '~/types'
 
 const UBadge = resolveComponent('UBadge')
@@ -124,6 +124,15 @@ function rowActions(r: RunnerView): DropdownMenuItem[][] {
   ]
 }
 
+function jobTitle(job: JobInfo) {
+  return job.workflow ? `${job.workflow} › ${job.name}` : job.name
+}
+
+// Ligne sous chaque runner occupé : job en cours et durée.
+const rowId = (r: RunnerView) => `${r.scope_label}/${r.name}`
+const expanded = computed<Record<string, boolean>>(() =>
+  Object.fromEntries(runners.value.filter(r => r.status === 'busy').map(r => [rowId(r), true])))
+
 const columns: TableColumn<RunnerView>[] = [
   { accessorKey: 'name', header: 'Nom' },
   { accessorKey: 'kind', header: 'Type', cell: ({ row }) => KIND_LABEL[row.original.kind] },
@@ -138,30 +147,6 @@ const columns: TableColumn<RunnerView>[] = [
     accessorKey: 'status',
     header: 'État',
     cell: ({ row }) => h(UBadge, { color: STATUS_COLOR[row.original.status], variant: 'subtle' }, () => STATUS_LABEL[row.original.status]),
-  },
-  {
-    id: 'job',
-    header: 'Job en cours',
-    cell: ({ row }) => {
-      const r = row.original
-      if (r.status !== 'busy') return null
-      const job = r.job
-      if (!job) return h('span', { class: 'text-xs text-muted' }, 'Job non trouvé')
-      const title = job.workflow ? `${job.workflow} › ${job.name}` : job.name
-      return h('div', { class: 'flex flex-col min-w-0' }, [
-        job.url
-          ? h('a', {
-              class: 'text-sm truncate text-primary hover:underline cursor-pointer',
-              title: 'Ouvrir le job sur GitHub',
-              onClick: () => openUrl(job.url!),
-            }, title)
-          : h('span', { class: 'text-sm truncate' }, title),
-        h('span', { class: 'text-xs text-muted' }, [
-          job.branch ? `${job.branch} · ` : '',
-          job.started_at ? `depuis ${elapsedSince(job.started_at, now.value)}` : '',
-        ].join('')),
-      ])
-    },
   },
   {
     id: 'actions',
@@ -236,7 +221,35 @@ const columns: TableColumn<RunnerView>[] = [
         icon="i-lucide-container"
         class="mb-4"
       />
-      <UTable :data="runners" :columns="columns" :loading="loading && !runners.length" empty="Aucun runner. Ajoute-en un pour commencer." />
+      <UTable
+        :data="runners"
+        :columns="columns"
+        :get-row-id="rowId"
+        :expanded="expanded"
+        :loading="loading && !runners.length"
+        :ui="{ tr: 'data-[expanded=true]:border-b-0' }"
+        empty="Aucun runner. Ajoute-en un pour commencer."
+      >
+        <template #expanded="{ row }">
+          <div class="flex items-center gap-2 pl-4 -mt-2 text-sm min-w-0">
+            <UIcon name="i-lucide-corner-down-right" class="size-4 shrink-0 text-muted" />
+            <template v-if="row.original.job">
+              <a
+                v-if="row.original.job.url"
+                class="truncate text-primary hover:underline cursor-pointer"
+                title="Ouvrir le job sur GitHub"
+                @click="openUrl(row.original.job.url)"
+              >{{ jobTitle(row.original.job) }}</a>
+              <span v-else class="truncate">{{ jobTitle(row.original.job) }}</span>
+              <span v-if="row.original.job.branch" class="text-muted shrink-0">· {{ row.original.job.branch }}</span>
+              <UBadge v-if="row.original.job.started_at" color="warning" variant="soft" size="sm" icon="i-lucide-timer" class="shrink-0">
+                depuis {{ elapsedSince(row.original.job.started_at, now) }}
+              </UBadge>
+            </template>
+            <span v-else class="text-muted">Job en cours introuvable sur GitHub</span>
+          </div>
+        </template>
+      </UTable>
     </template>
   </UDashboardPanel>
 
