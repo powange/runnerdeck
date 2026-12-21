@@ -1,0 +1,578 @@
+//! Pilotage de WSL via `wsl.exe` : distributions, prérequis, installation et services systemd.
+//!
+//! Toutes les commandes passent par `wsl.exe --exec` (sans shell intermédiaire côté Windows) et
+//! les valeurs variables sont transmises en arguments positionnels de `bash -c`, jamais
+//! interpolées dans le script. Les jetons passent uniquement par l'entrée standard.
+
+use crate::exec::{run_checked, Exec, Output};
+use crate::{Error, Result};
+use secrecy::{ExposeSecret, SecretString};
+use serde::{Deserialize, Serialize};
+
+pub const WSL: &str = "wsl.exe";
+/// Utilisateur Linux qui exécute les runners.
+pub const RUNNER_USER: &str = "runner";
+/// Dossier racine des runners dans la distribution.
+pub const RUNNERS_ROOT: &str = "/opt/actions-runners";
+
+fn args(
+    distro: &str,
+    user: &str,
+    cd: Option<&str>,
+    script: &str,
+    positional: &[&str],
+) -> Vec<String> {
+    let mut a: Vec<String> = vec!["-d".into(), distro.into(), "-u".into(), user.into()];
+    if let Some(dir) = cd {
+        a.push("--cd".into());
+        a.push(dir.into());
+    }
+    a.extend([
+        "--exec".into(),
+        "bash".into(),
+        "-c".into(),
+        script.into(),
+        "bash".into(),
+    ]);
+    a.extend(positional.iter().map(|s| (*s).to_owned()));
+    a
+}
+
+async fn bash(
+    exec: &dyn Exec,
+    distro: &str,
+    user: &str,
+    cd: Option<&str>,
+    script: &str,
+    positional: &[&str],
+    stdin: Option<&[u8]>,
+) -> Result<Output> {
+    run_checked(
+        exec,
+        WSL,
+        &args(distro, user, cd, script, positional),
+        stdin,
+    )
+    .await
+}
+
+pub fn validate_name(name: &str) -> Result<()> {
+    let ok = !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && !name.starts_with('.');
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::Invalid(format!(
+            "nom de runner invalide : « {name} »"
+        )))
+    }
+}
+
+pub fn validate_labels(labels: &[String]) -> Result<()> {
+    for l in labels {
+        let ok = !l.is_empty()
+            && l.len() <= 64
+            && l.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        if !ok {
+            return Err(Error::Invalid(format!("étiquette invalide : « {l} »")));
+        }
+    }
+    Ok(())
+}
+
+/// Dossier d'un runner ; refuse tout ce qui sortirait de la racine.
+pub fn runner_dir(name: &str) -> Result<String> {
+    validate_name(name)?;
+    Ok(format!("{RUNNERS_ROOT}/{name}"))
+}
+
+fn check_dir(dir: &str) -> Result<()> {
+    let inner = dir.strip_prefix(&format!("{RUNNERS_ROOT}/")).unwrap_or("");
+    validate_name(inner)
+        .map_err(|_| Error::Invalid(format!("dossier hors de {RUNNERS_ROOT} : {dir}")))
+}
+
+fn check_service(service: &str) -> Result<()> {
+    let ok = service.starts_with("actions.runner.")
+        && service.ends_with(".service")
+        && service
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@'));
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::Invalid(format!(
+            "nom de service inattendu : {service}"
+        )))
+    }
+}
+
+/// Distributions installées.
+pub async fn distros(exec: &dyn Exec) -> Result<Vec<String>> {
+    let out = run_checked(exec, WSL, &["-l".into(), "-q".into()], None).await?;
+    Ok(out
+        .stdout_text()
+        .lines()
+        .map(|l| {
+            l.trim_matches(|c: char| c.is_whitespace() || c == '\0')
+                .to_owned()
+        })
+        .filter(|l| !l.is_empty())
+        .collect())
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Prereqs {
+    /// systemd est le processus 1 (`systemd=true` dans /etc/wsl.conf).
+    pub systemd: bool,
+    /// Le service docker est actif.
+    pub docker: bool,
+    /// L'utilisateur `runner` existe.
+    pub runner_user: bool,
+    /// `runner` est membre du groupe docker.
+    pub runner_in_docker_group: bool,
+}
+
+impl Prereqs {
+    pub fn ready(&self) -> bool {
+        self.systemd && self.docker && self.runner_user && self.runner_in_docker_group
+    }
+}
+
+const PREREQS_SCRIPT: &str = r#"
+b() { if "$@" >/dev/null 2>&1; then echo 1; else echo 0; fi; }
+echo "systemd=$(b test "$(ps -p 1 -o comm=)" = systemd)"
+echo "docker=$(b systemctl is-active --quiet docker)"
+echo "user=$(b id -u runner)"
+echo "group=$(b sh -c 'id -nG runner | tr " " "\n" | grep -qx docker')"
+"#;
+
+pub async fn prereqs(exec: &dyn Exec, distro: &str) -> Result<Prereqs> {
+    let out = bash(exec, distro, "root", None, PREREQS_SCRIPT, &[], None).await?;
+    let mut p = Prereqs::default();
+    for line in out.stdout_text().lines() {
+        let Some((k, v)) = line.trim().split_once('=') else {
+            continue;
+        };
+        let v = v == "1";
+        match k {
+            "systemd" => p.systemd = v,
+            "docker" => p.docker = v,
+            "user" => p.runner_user = v,
+            "group" => p.runner_in_docker_group = v,
+            _ => {}
+        }
+    }
+    Ok(p)
+}
+
+const PREPARE_SCRIPT: &str = r#"
+set -e
+id -u runner >/dev/null 2>&1 || useradd --create-home --shell /bin/bash runner
+if getent group docker >/dev/null; then usermod -aG docker runner; fi
+mkdir -p "$1"
+chown runner:runner "$1"
+"#;
+
+/// Crée l'utilisateur `runner`, l'ajoute au groupe docker et prépare la racine des runners.
+/// N'active pas systemd : cela demande de modifier /etc/wsl.conf puis `wsl --shutdown`.
+pub async fn prepare(exec: &dyn Exec, distro: &str) -> Result<()> {
+    bash(
+        exec,
+        distro,
+        "root",
+        None,
+        PREPARE_SCRIPT,
+        &[RUNNERS_ROOT],
+        None,
+    )
+    .await?;
+    Ok(())
+}
+
+const EXTRACT_SCRIPT: &str = r#"
+set -e
+src="$(wslpath -u "$1")"
+mkdir -p "$2"
+tar xzf "$src" -C "$2"
+chown -R runner:runner "$2"
+"$2/bin/installdependencies.sh" >/dev/null 2>&1 || echo "installdependencies.sh a échoué ; dépendances à vérifier" >&2
+"#;
+
+/// Décompresse l'archive (chemin Windows) dans le dossier du runner.
+pub async fn extract(
+    exec: &dyn Exec,
+    distro: &str,
+    archive_windows_path: &str,
+    dir: &str,
+) -> Result<()> {
+    check_dir(dir)?;
+    bash(
+        exec,
+        distro,
+        "root",
+        None,
+        EXTRACT_SCRIPT,
+        &[archive_windows_path, dir],
+        None,
+    )
+    .await?;
+    Ok(())
+}
+
+const CONFIG_SCRIPT: &str = r#"
+IFS= read -r T
+export ACTIONS_RUNNER_INPUT_TOKEN="$T"
+unset T
+exec ./config.sh --unattended --replace --url "$1" --name "$2" --labels "$3" --work _work
+"#;
+
+/// Enregistre le runner auprès de GitHub. Le jeton passe par l'entrée standard.
+pub async fn configure(
+    exec: &dyn Exec,
+    distro: &str,
+    dir: &str,
+    url: &str,
+    name: &str,
+    labels: &[String],
+    token: &SecretString,
+) -> Result<()> {
+    check_dir(dir)?;
+    validate_name(name)?;
+    validate_labels(labels)?;
+    let stdin = format!("{}\n", token.expose_secret());
+    let labels = labels.join(",");
+    bash(
+        exec,
+        distro,
+        RUNNER_USER,
+        Some(dir),
+        CONFIG_SCRIPT,
+        &[url, name, &labels],
+        Some(stdin.as_bytes()),
+    )
+    .await?;
+    Ok(())
+}
+
+const SERVICE_INSTALL_SCRIPT: &str = r#"
+set -e
+./svc.sh install runner >/dev/null
+./svc.sh start >/dev/null
+cat .service
+"#;
+
+/// Installe et démarre le service systemd ; renvoie son nom.
+pub async fn install_service(exec: &dyn Exec, distro: &str, dir: &str) -> Result<String> {
+    check_dir(dir)?;
+    let out = bash(
+        exec,
+        distro,
+        "root",
+        Some(dir),
+        SERVICE_INSTALL_SCRIPT,
+        &[],
+        None,
+    )
+    .await?;
+    let name = out
+        .stdout_text()
+        .lines()
+        .last()
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    check_service(&name)?;
+    Ok(name)
+}
+
+const SERVICE_UNINSTALL_SCRIPT: &str = r#"
+if [ -f .service ]; then ./svc.sh stop >/dev/null 2>&1 || true; ./svc.sh uninstall >/dev/null; fi
+"#;
+
+pub async fn uninstall_service(exec: &dyn Exec, distro: &str, dir: &str) -> Result<()> {
+    check_dir(dir)?;
+    bash(
+        exec,
+        distro,
+        "root",
+        Some(dir),
+        SERVICE_UNINSTALL_SCRIPT,
+        &[],
+        None,
+    )
+    .await?;
+    Ok(())
+}
+
+const UNCONFIG_SCRIPT: &str = r#"
+IFS= read -r T
+export ACTIONS_RUNNER_INPUT_TOKEN="$T"
+unset T
+exec ./config.sh remove --unattended
+"#;
+
+/// Désenregistre le runner côté GitHub. Le jeton de suppression passe par l'entrée standard.
+pub async fn unconfigure(
+    exec: &dyn Exec,
+    distro: &str,
+    dir: &str,
+    token: &SecretString,
+) -> Result<()> {
+    check_dir(dir)?;
+    let stdin = format!("{}\n", token.expose_secret());
+    bash(
+        exec,
+        distro,
+        RUNNER_USER,
+        Some(dir),
+        UNCONFIG_SCRIPT,
+        &[],
+        Some(stdin.as_bytes()),
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn delete_dir(exec: &dyn Exec, distro: &str, dir: &str) -> Result<()> {
+    check_dir(dir)?;
+    bash(
+        exec,
+        distro,
+        "root",
+        None,
+        r#"rm -rf -- "$1""#,
+        &[dir],
+        None,
+    )
+    .await?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServiceAction {
+    Start,
+    Stop,
+}
+
+pub async fn service_ctl(
+    exec: &dyn Exec,
+    distro: &str,
+    service: &str,
+    action: ServiceAction,
+) -> Result<()> {
+    check_service(service)?;
+    let verb = match action {
+        ServiceAction::Start => "start",
+        ServiceAction::Stop => "stop",
+    };
+    bash(
+        exec,
+        distro,
+        "root",
+        None,
+        r#"systemctl "$1" "$2""#,
+        &[verb, service],
+        None,
+    )
+    .await?;
+    Ok(())
+}
+
+/// État actif ou non de chaque service, dans l'ordre donné. Un seul appel à `wsl.exe`.
+/// Si WSL ne répond pas, tous les services sont considérés comme arrêtés.
+pub async fn services_active(
+    exec: &dyn Exec,
+    distro: &str,
+    services: &[String],
+) -> Result<Vec<bool>> {
+    if services.is_empty() {
+        return Ok(vec![]);
+    }
+    for s in services {
+        check_service(s)?;
+    }
+    let refs: Vec<&str> = services.iter().map(String::as_str).collect();
+    // `systemctl is-active` renvoie un code non nul dès qu'un service est inactif : on lit la sortie.
+    let out = exec
+        .run(
+            WSL,
+            &args(distro, "root", None, r#"systemctl is-active "$@""#, &refs),
+            None,
+        )
+        .await?;
+    let lines: Vec<String> = out
+        .stdout_text()
+        .lines()
+        .map(|l| l.trim().to_owned())
+        .collect();
+    Ok(services
+        .iter()
+        .enumerate()
+        .map(|(i, _)| lines.get(i).is_some_and(|l| l == "active"))
+        .collect())
+}
+
+/// Dernières lignes du journal systemd du service.
+pub async fn service_logs(
+    exec: &dyn Exec,
+    distro: &str,
+    service: &str,
+    lines: u32,
+) -> Result<String> {
+    check_service(service)?;
+    let n = lines.clamp(10, 2000).to_string();
+    let out = bash(
+        exec,
+        distro,
+        "root",
+        None,
+        r#"journalctl -u "$1" -n "$2" --no-pager -o short-iso"#,
+        &[service, &n],
+        None,
+    )
+    .await?;
+    Ok(crate::redact::redact(&out.stdout_text()))
+}
+
+/// Arguments d'un processus qui garde la distribution en vie tant qu'il tourne.
+pub fn keepalive_args(distro: &str) -> Vec<String> {
+    vec![
+        "-d".into(),
+        distro.into(),
+        "-u".into(),
+        RUNNER_USER.into(),
+        "--exec".into(),
+        "sleep".into(),
+        "infinity".into(),
+    ]
+}
+
+/// Version installée, lue dans le dossier du runner (`./config.sh --version`).
+pub async fn runner_version(exec: &dyn Exec, distro: &str, dir: &str) -> Result<String> {
+    check_dir(dir)?;
+    let out = bash(
+        exec,
+        distro,
+        RUNNER_USER,
+        Some(dir),
+        "./config.sh --version",
+        &[],
+        None,
+    )
+    .await?;
+    Ok(out.stdout_text().trim().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exec::mock::MockExec;
+
+    const TOKEN: &str = "AABBCCDDEEFFGGHHIIJJKKLLMM123";
+
+    #[tokio::test]
+    async fn liste_des_distributions() {
+        let m = MockExec::new(|_| MockExec::ok("Ubuntu\r\n\r\nUbuntu-24.04\r\n"));
+        assert_eq!(distros(&m).await.unwrap(), vec!["Ubuntu", "Ubuntu-24.04"]);
+    }
+
+    #[tokio::test]
+    async fn lecture_des_prerequis() {
+        let m = MockExec::new(|_| MockExec::ok("systemd=1\ndocker=1\nuser=0\ngroup=0\n"));
+        let p = prereqs(&m, "Ubuntu").await.unwrap();
+        assert!(p.systemd && p.docker && !p.runner_user && !p.ready());
+    }
+
+    #[tokio::test]
+    async fn le_jeton_passe_par_stdin_uniquement() {
+        let m = MockExec::new(|_| MockExec::ok(""));
+        let token = SecretString::from(TOKEN.to_owned());
+        configure(
+            &m,
+            "Ubuntu",
+            "/opt/actions-runners/pc-wsl-1",
+            "https://github.com/powange/app",
+            "pc-wsl-1",
+            &["pc".into(), "docker".into()],
+            &token,
+        )
+        .await
+        .unwrap();
+        unconfigure(&m, "Ubuntu", "/opt/actions-runners/pc-wsl-1", &token)
+            .await
+            .unwrap();
+        for call in m.calls() {
+            assert!(
+                call.args.iter().all(|a| !a.contains(TOKEN)),
+                "jeton dans la ligne de commande"
+            );
+            assert_eq!(call.stdin.as_deref(), Some(format!("{TOKEN}\n").as_bytes()));
+            assert_eq!(call.args[3], RUNNER_USER);
+        }
+        let cfg = &m.calls()[0];
+        assert!(cfg.args.contains(&"--exec".to_owned()));
+        assert_eq!(
+            &cfg.args[cfg.args.len() - 3..],
+            &["https://github.com/powange/app", "pc-wsl-1", "pc,docker"]
+        );
+    }
+
+    #[tokio::test]
+    async fn refuse_les_dossiers_hors_racine() {
+        let m = MockExec::new(|_| MockExec::ok(""));
+        assert!(delete_dir(&m, "Ubuntu", "/").await.is_err());
+        assert!(delete_dir(&m, "Ubuntu", "/opt/actions-runners/../etc")
+            .await
+            .is_err());
+        assert!(delete_dir(&m, "Ubuntu", "/opt/actions-runners/")
+            .await
+            .is_err());
+        assert!(m.calls().is_empty());
+        delete_dir(&m, "Ubuntu", "/opt/actions-runners/pc-wsl-1")
+            .await
+            .unwrap();
+        assert_eq!(m.calls().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn etat_des_services() {
+        let m = MockExec::new(|_| crate::exec::Output {
+            code: Some(3),
+            stdout: b"active\ninactive\n".to_vec(),
+            stderr: vec![],
+        });
+        let s = vec![
+            "actions.runner.powange-app.pc-wsl-1.service".to_owned(),
+            "actions.runner.powange-app.pc-wsl-2.service".to_owned(),
+        ];
+        assert_eq!(
+            services_active(&m, "Ubuntu", &s).await.unwrap(),
+            vec![true, false]
+        );
+    }
+
+    #[tokio::test]
+    async fn nom_de_service_renvoye() {
+        let m = MockExec::new(|_| MockExec::ok("actions.runner.powange-app.pc-wsl-1.service\n"));
+        let s = install_service(&m, "Ubuntu", "/opt/actions-runners/pc-wsl-1")
+            .await
+            .unwrap();
+        assert_eq!(s, "actions.runner.powange-app.pc-wsl-1.service");
+    }
+
+    #[test]
+    fn validation_des_noms() {
+        assert!(validate_name("pc-wsl-1").is_ok());
+        assert!(validate_name("../x").is_err());
+        assert!(validate_name("a b").is_err());
+        assert!(validate_labels(&["pc".into(), "gpu.nvidia".into()]).is_ok());
+        assert!(validate_labels(&["a,b".into()]).is_err());
+    }
+}

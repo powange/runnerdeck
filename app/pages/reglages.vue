@@ -1,0 +1,95 @@
+<script setup lang="ts">
+import type { Settings } from '~/types'
+
+const { call } = useBackend()
+const toast = useToast()
+
+const account = ref<{ login: string } | null>(null)
+const token = ref('')
+const saving = ref(false)
+const settings = ref<Settings | null>(null)
+const distros = ref<string[]>([])
+
+onMounted(async () => {
+  settings.value = await call<Settings>('settings_get')
+  account.value = await call<{ login: string } | null>('auth_status', undefined, { silent: true }).catch(() => null)
+  distros.value = await call<string[]>('wsl_distros', undefined, { silent: true }).catch(() => [])
+})
+
+async function saveToken() {
+  saving.value = true
+  try {
+    account.value = await call<{ login: string }>('auth_save_token', { token: token.value })
+    toast.add({ title: `Connecté en tant que ${account.value.login}`, color: 'success' })
+  }
+  finally {
+    token.value = '' // le jeton ne reste jamais dans l'interface
+    saving.value = false
+  }
+}
+
+async function forget() {
+  await call('auth_forget')
+  account.value = null
+}
+
+async function saveSettings() {
+  if (!settings.value) return
+  settings.value = await call<Settings>('settings_set', { settings: settings.value })
+  toast.add({ title: 'Réglages enregistrés', color: 'success' })
+}
+</script>
+
+<template>
+  <UDashboardPanel id="reglages">
+    <template #header>
+      <UDashboardNavbar title="Réglages" />
+    </template>
+
+    <template #body>
+      <div class="max-w-2xl space-y-6">
+        <UCard>
+          <template #header>
+            Connexion GitHub
+          </template>
+          <div v-if="account" class="flex items-center justify-between">
+            <span>Connecté en tant que <strong>{{ account.login }}</strong></span>
+            <UButton label="Oublier le jeton" color="neutral" variant="outline" @click="forget" />
+          </div>
+          <form v-else class="space-y-3" @submit.prevent="saveToken">
+            <p class="text-sm text-muted">
+              Crée un jeton fine-grained limité à tes dépôts, avec les droits
+              « Administration : lecture et écriture » et « Actions : lecture ».
+              Il est rangé dans le Gestionnaire d'identification Windows et n'est jamais affiché.
+            </p>
+            <UFormField label="Jeton">
+              <UInput v-model="token" type="password" autocomplete="off" class="w-full" />
+            </UFormField>
+            <UButton type="submit" label="Enregistrer" :loading="saving" :disabled="!token" />
+          </form>
+        </UCard>
+
+        <UCard v-if="settings">
+          <template #header>
+            Runners
+          </template>
+          <div class="space-y-4">
+            <UFormField label="Distribution WSL">
+              <USelect :model-value="settings.wsl_distro ?? undefined" @update:model-value="(v: string) => { if (settings) settings.wsl_distro = v }" :items="distros" placeholder="Choisir une distribution" class="w-64" />
+            </UFormField>
+            <UFormField label="Actualisation (secondes)">
+              <UInputNumber v-model="settings.refresh_seconds" :min="5" :max="600" />
+            </UFormField>
+            <UFormField label="Préfixe des noms">
+              <UInput v-model="settings.wsl_name_prefix" />
+            </UFormField>
+            <UFormField label="Étiquettes par défaut">
+              <UInputTags v-model="settings.default_labels" class="w-full" />
+            </UFormField>
+            <UButton label="Enregistrer" @click="saveSettings" />
+          </div>
+        </UCard>
+      </div>
+    </template>
+  </UDashboardPanel>
+</template>

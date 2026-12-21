@@ -1,0 +1,147 @@
+//! Configuration de l'appli et inventaire des runners installés sur ce PC (sans aucun secret).
+
+use crate::github::Scope;
+use crate::{Error, Result};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunnerKind {
+    /// Runner Linux dans WSL2, service systemd.
+    Wsl,
+    /// Runner Windows natif, service Windows (v0.2).
+    Windows,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocalRunner {
+    pub name: String,
+    pub kind: RunnerKind,
+    pub scope: Scope,
+    pub labels: Vec<String>,
+    /// Dossier d'installation (chemin Linux pour WSL).
+    pub dir: String,
+    /// Nom du service systemd ou Windows.
+    pub service: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Distribution WSL utilisée pour les runners Linux.
+    pub wsl_distro: Option<String>,
+    /// Intervalle d'actualisation, en secondes.
+    pub refresh_seconds: u64,
+    /// Étiquettes proposées par défaut dans l'assistant.
+    pub default_labels: Vec<String>,
+    /// Préfixe proposé pour les noms des runners WSL.
+    pub wsl_name_prefix: String,
+    /// Dépôts ou organisations suivis même sans runner local (pour voir le GEEKOM, par exemple).
+    pub watched_scopes: Vec<Scope>,
+    pub runners: Vec<LocalRunner>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            wsl_distro: None,
+            refresh_seconds: 30,
+            default_labels: vec!["pc".into(), "docker".into()],
+            wsl_name_prefix: "pc-wsl".into(),
+            watched_scopes: vec![],
+            runners: vec![],
+        }
+    }
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Self> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => toml::from_str(&text).map_err(|e| Error::Config(e.to_string())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Écriture atomique : fichier temporaire puis renommage.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let text = toml::to_string_pretty(self).map_err(|e| Error::Config(e.to_string()))?;
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
+    pub fn find(&self, scope: &Scope, name: &str) -> Option<&LocalRunner> {
+        self.runners
+            .iter()
+            .find(|r| &r.scope == scope && r.name == name)
+    }
+
+    pub fn remove(&mut self, scope: &Scope, name: &str) {
+        self.runners
+            .retain(|r| !(&r.scope == scope && r.name == name));
+    }
+
+    /// Toutes les cibles à interroger : celles des runners locaux, plus les cibles suivies.
+    pub fn scopes(&self) -> Vec<Scope> {
+        let mut out: Vec<Scope> = Vec::new();
+        for s in self
+            .runners
+            .iter()
+            .map(|r| &r.scope)
+            .chain(self.watched_scopes.iter())
+        {
+            if !out.contains(s) {
+                out.push(s.clone());
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn runner(name: &str) -> LocalRunner {
+        LocalRunner {
+            name: name.into(),
+            kind: RunnerKind::Wsl,
+            scope: Scope::Repo {
+                owner: "powange".into(),
+                repo: "app".into(),
+            },
+            labels: vec!["pc".into()],
+            dir: format!("/opt/actions-runners/{name}"),
+            service: format!("actions.runner.powange-app.{name}.service"),
+        }
+    }
+
+    #[test]
+    fn aller_retour_toml() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        assert_eq!(Config::load(&path).unwrap(), Config::default());
+        let c = Config {
+            wsl_distro: Some("Ubuntu".into()),
+            runners: vec![runner("pc-wsl-1")],
+            ..Config::default()
+        };
+        c.save(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap(), c);
+    }
+
+    #[test]
+    fn cibles_sans_doublon() {
+        let mut c = Config::default();
+        c.runners.push(runner("a"));
+        c.runners.push(runner("b"));
+        c.watched_scopes.push(Scope::Org { org: "acme".into() });
+        assert_eq!(c.scopes().len(), 2);
+    }
+}

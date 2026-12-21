@@ -1,0 +1,10 @@
+node_modules/
+.nuxt/
+.output/
+.data/
+dist/
+target/
+src-tauri/gen/
+*.log
+.env
+.env.*

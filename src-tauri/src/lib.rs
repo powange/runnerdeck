@@ -1,0 +1,97 @@
+mod commands;
+mod keepalive;
+mod state;
+mod tray;
+
+use runnerdeck_core::exec::SystemExec;
+use runnerdeck_core::inventory::Config;
+use runnerdeck_core::redact::RedactingWriter;
+use runnerdeck_core::secrets::platform_store;
+use state::AppState;
+use std::sync::Mutex;
+use tauri::Manager;
+
+/// Journal de l'appli : fichier unique, filtré par le masquage des jetons.
+fn init_logging(dir: &std::path::Path) {
+    let _ = std::fs::create_dir_all(dir);
+    let path = dir.join("runnerdeck.log");
+    // Rotation simple : au-delà de 1 Mo, l'ancien journal devient runnerdeck.old.log.
+    if std::fs::metadata(&path)
+        .map(|m| m.len() > 1_000_000)
+        .unwrap_or(false)
+    {
+        let _ = std::fs::rename(&path, dir.join("runnerdeck.old.log"));
+    }
+    let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    else {
+        return;
+    };
+    let _ = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
+        .with_writer(Mutex::new(RedactingWriter::new(file)))
+        .try_init();
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::show_main(app)
+        }))
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let paths = app.path();
+            let config_path = paths.app_config_dir()?.join("config.toml");
+            let data = paths.app_local_data_dir()?;
+            init_logging(&data.join("logs"));
+            let config = Config::load(&config_path).unwrap_or_else(|e| {
+                tracing::error!("configuration illisible, valeurs par défaut utilisées : {e}");
+                Config::default()
+            });
+            app.manage(AppState {
+                config_path,
+                cache_dir: data.join("cache"),
+                config: Mutex::new(config),
+                secrets: platform_store(),
+                exec: SystemExec,
+                keepalive: Mutex::new(None),
+                op_lock: tokio::sync::Mutex::new(()),
+            });
+            tray::build(app.handle())?;
+            tray::spawn_refresh_loop(app.handle().clone());
+            tracing::info!("RunnerDeck {} démarré", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Fermer la fenêtre la cache : l'icône reste dans la barre des tâches.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::auth_save_token,
+            commands::auth_status,
+            commands::auth_forget,
+            commands::repos_list,
+            commands::runners_list,
+            commands::wsl_distros,
+            commands::wsl_prereqs,
+            commands::wsl_prepare,
+            commands::settings_get,
+            commands::settings_set,
+            commands::suggest_names,
+            commands::runner_add,
+            commands::runner_remove,
+            commands::runner_service,
+            commands::runners_service_all,
+            commands::runner_logs,
+        ])
+        .run(tauri::generate_context!())
+        .expect("erreur au lancement de RunnerDeck");
+}

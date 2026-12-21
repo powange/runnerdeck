@@ -1,0 +1,191 @@
+//! Calcul de l'état affiché de chaque runner, à partir des services locaux et de l'API GitHub.
+
+use crate::github::{GhRunner, Scope};
+use crate::inventory::{LocalRunner, RunnerKind};
+use serde::Serialize;
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    /// En ligne et en train d'exécuter un job.
+    Busy,
+    /// En ligne, libre.
+    Idle,
+    /// Service démarré (ou runner distant) mais hors ligne côté GitHub.
+    Offline,
+    /// Service arrêté.
+    Stopped,
+    /// Service démarré mais runner absent chez GitHub.
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewKind {
+    Wsl,
+    Windows,
+    /// Runner d'une autre machine (GEEKOM…), en lecture seule.
+    Remote,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RunnerView {
+    pub name: String,
+    pub kind: ViewKind,
+    pub scope: Scope,
+    pub scope_label: String,
+    pub labels: Vec<String>,
+    pub status: Status,
+    pub local: bool,
+    pub github_id: Option<u64>,
+}
+
+fn gh_status(r: &GhRunner) -> Status {
+    match (r.status.as_str(), r.busy) {
+        ("online", true) => Status::Busy,
+        ("online", false) => Status::Idle,
+        _ => Status::Offline,
+    }
+}
+
+/// Fusionne l'inventaire local (avec l'état de chaque service, dans le même ordre) et les
+/// listes GitHub par cible. `gh` peut ne pas contenir une cible si l'API n'a pas répondu.
+pub fn merge(
+    local: &[LocalRunner],
+    active: &[bool],
+    gh: &HashMap<Scope, Vec<GhRunner>>,
+) -> Vec<RunnerView> {
+    let mut views = Vec::new();
+    for (i, r) in local.iter().enumerate() {
+        let remote = gh
+            .get(&r.scope)
+            .and_then(|list| list.iter().find(|g| g.name == r.name));
+        let status = if !active.get(i).copied().unwrap_or(false) {
+            Status::Stopped
+        } else {
+            match (gh.contains_key(&r.scope), remote) {
+                (_, Some(g)) => gh_status(g),
+                (true, None) => Status::Unknown,
+                (false, None) => Status::Offline,
+            }
+        };
+        views.push(RunnerView {
+            name: r.name.clone(),
+            kind: match r.kind {
+                RunnerKind::Wsl => ViewKind::Wsl,
+                RunnerKind::Windows => ViewKind::Windows,
+            },
+            scope: r.scope.clone(),
+            scope_label: r.scope.label(),
+            labels: remote
+                .map(|g| g.labels.iter().map(|l| l.name.clone()).collect())
+                .unwrap_or_else(|| r.labels.clone()),
+            status,
+            local: true,
+            github_id: remote.map(|g| g.id),
+        });
+    }
+    let mut scopes: Vec<&Scope> = gh.keys().collect();
+    scopes.sort_by_key(|s| s.label());
+    for scope in scopes {
+        for g in &gh[scope] {
+            if local.iter().any(|r| &r.scope == scope && r.name == g.name) {
+                continue;
+            }
+            views.push(RunnerView {
+                name: g.name.clone(),
+                kind: ViewKind::Remote,
+                scope: scope.clone(),
+                scope_label: scope.label(),
+                labels: g.labels.iter().map(|l| l.name.clone()).collect(),
+                status: gh_status(g),
+                local: false,
+                github_id: Some(g.id),
+            });
+        }
+    }
+    views
+}
+
+/// Résumé pour l'infobulle : (occupés, libres).
+pub fn summary(views: &[RunnerView]) -> (usize, usize) {
+    let busy = views
+        .iter()
+        .filter(|v| v.local && v.status == Status::Busy)
+        .count();
+    let idle = views
+        .iter()
+        .filter(|v| v.local && v.status == Status::Idle)
+        .count();
+    (busy, idle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::github::Label;
+
+    fn scope() -> Scope {
+        Scope::Repo {
+            owner: "powange".into(),
+            repo: "app".into(),
+        }
+    }
+    fn local(name: &str) -> LocalRunner {
+        LocalRunner {
+            name: name.into(),
+            kind: RunnerKind::Wsl,
+            scope: scope(),
+            labels: vec!["pc".into()],
+            dir: String::new(),
+            service: String::new(),
+        }
+    }
+    fn gh(id: u64, name: &str, status: &str, busy: bool) -> GhRunner {
+        GhRunner {
+            id,
+            name: name.into(),
+            os: "Linux".into(),
+            status: status.into(),
+            busy,
+            labels: vec![Label { name: "pc".into() }],
+        }
+    }
+
+    #[test]
+    fn fusion() {
+        let locals = vec![local("a"), local("b"), local("c"), local("d")];
+        let active = vec![true, true, false, true];
+        let mut map = HashMap::new();
+        map.insert(
+            scope(),
+            vec![
+                gh(1, "a", "online", true),
+                gh(2, "b", "online", false),
+                gh(3, "c", "offline", false),
+                gh(9, "geekom-1", "online", false),
+            ],
+        );
+        let v = merge(&locals, &active, &map);
+        let st: Vec<_> = v.iter().map(|v| (v.name.as_str(), v.status)).collect();
+        assert_eq!(
+            st,
+            vec![
+                ("a", Status::Busy),
+                ("b", Status::Idle),
+                ("c", Status::Stopped),
+                ("d", Status::Unknown),
+                ("geekom-1", Status::Idle)
+            ]
+        );
+        assert_eq!(v[4].kind, ViewKind::Remote);
+        assert_eq!(summary(&v), (1, 1));
+    }
+
+    #[test]
+    fn api_indisponible() {
+        let v = merge(&[local("a")], &[true], &HashMap::new());
+        assert_eq!(v[0].status, Status::Offline);
+    }
+}
