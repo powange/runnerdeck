@@ -22,7 +22,7 @@ use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn svc_err(e: windows_service::Error) -> Error {
-    Error::Invalid(format!("service Windows : {e}"))
+    Error::Helper(format!("service Windows : {e}"))
 }
 
 fn manager(access: ServiceManagerAccess) -> Result<ServiceManager> {
@@ -122,7 +122,7 @@ fn winget(args: &[&str]) -> Result<()> {
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| {
-            Error::Invalid(format!(
+            Error::Helper(format!(
                 "winget introuvable ({e}) : installez « App Installer » depuis le Microsoft Store"
             ))
         })?;
@@ -243,12 +243,12 @@ fn ensure_account() -> Result<()> {
             )
         };
         if status != 0 {
-            return Err(Error::Invalid(format!(
+            return Err(Error::Helper(format!(
                 "mise à jour du compte {SERVICE_ACCOUNT} impossible (code {status})"
             )));
         }
     } else if status != 0 {
-        return Err(Error::Invalid(format!(
+        return Err(Error::Helper(format!(
             "création du compte {SERVICE_ACCOUNT} impossible (code {status})"
         )));
     }
@@ -317,7 +317,7 @@ fn add_account_rights(account: &str, rights: &[&str]) -> Result<()> {
             &mut dom_len,
             &mut use_,
         )
-        .map_err(|e| Error::Invalid(format!("SID de {account} introuvable : {e}")))?;
+        .map_err(|e| Error::Helper(format!("SID de {account} introuvable : {e}")))?;
     }
 
     let attrs = LSA_OBJECT_ATTRIBUTES::default();
@@ -331,7 +331,7 @@ fn add_account_rights(account: &str, rights: &[&str]) -> Result<()> {
         )
     };
     if st != STATUS_SUCCESS {
-        return Err(Error::Invalid(format!(
+        return Err(Error::Helper(format!(
             "stratégie de sécurité inaccessible ({:#x})",
             st.0
         )));
@@ -350,7 +350,7 @@ fn add_account_rights(account: &str, rights: &[&str]) -> Result<()> {
         let _ = LsaClose(policy);
     }
     if st != STATUS_SUCCESS {
-        return Err(Error::Invalid(format!(
+        return Err(Error::Helper(format!(
             "droits du compte {account} non attribués ({:#x})",
             st.0
         )));

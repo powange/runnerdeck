@@ -49,8 +49,33 @@ pub fn decode_text(bytes: &[u8]) -> String {
             .collect();
         String::from_utf16_lossy(&units)
     } else {
-        String::from_utf8_lossy(bytes).into_owned()
+        match std::str::from_utf8(bytes) {
+            Ok(s) => s.to_owned(),
+            // Outils console Windows (icacls, net, sc…) : page de code OEM (CP850 en français).
+            Err(_) => decode_oem(bytes),
+        }
     }
+}
+
+#[cfg(windows)]
+fn decode_oem(bytes: &[u8]) -> String {
+    use windows::Win32::Globalization::{
+        GetOEMCP, MultiByteToWideChar, MULTI_BYTE_TO_WIDE_CHAR_FLAGS,
+    };
+    let cp = unsafe { GetOEMCP() };
+    let flags = MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0);
+    let len = unsafe { MultiByteToWideChar(cp, flags, bytes, None) };
+    if len <= 0 {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    let mut buf = vec![0u16; len as usize];
+    let n = unsafe { MultiByteToWideChar(cp, flags, bytes, Some(&mut buf)) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+#[cfg(not(windows))]
+fn decode_oem(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
 }
 
 /// Exécute `program args…`, en écrivant éventuellement `stdin` (le seul canal autorisé pour un jeton).

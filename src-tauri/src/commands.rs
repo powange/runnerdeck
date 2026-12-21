@@ -443,7 +443,13 @@ pub async fn windows_setup(
 ) -> R<WinPrereqs> {
     let _guard = state.op_lock.lock().await;
     let mut ops = Vec::new();
-    if account {
+    // Les outils donnent des droits à gh-runner : le compte doit exister avant eux.
+    let account_ready = winrunner::account_exists(&state.exec).await
+        && matches!(
+            state.secrets.get(winrunner::ACCOUNT_PASSWORD_KEY),
+            Ok(Some(_))
+        );
+    if account || (!tools.is_empty() && !account_ready) {
         winrunner::ensure_password(state.secrets.as_ref())?;
         ops.push(HelperOp::EnsureAccount);
     }

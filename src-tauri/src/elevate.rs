@@ -32,14 +32,14 @@ impl Elevator for UacElevator {
         let _ = std::fs::remove_file(&req_path);
         launched?;
         let text = std::fs::read_to_string(&res_path).map_err(|_| {
-            Error::Invalid("l'auxiliaire administrateur n'a pas rendu de résultat".into())
+            Error::Helper("l'auxiliaire administrateur n'a pas rendu de résultat".into())
         })?;
         let _ = std::fs::remove_file(&res_path);
         let result: HelperResult = serde_json::from_str(&text).map_err(json_err)?;
         if result.ok {
             Ok(())
         } else {
-            Err(Error::Invalid(
+            Err(Error::Helper(
                 result
                     .error
                     .unwrap_or_else(|| "échec de l'auxiliaire".into()),
@@ -49,7 +49,7 @@ impl Elevator for UacElevator {
 }
 
 fn json_err(e: serde_json::Error) -> Error {
-    Error::Invalid(format!("requête de l'auxiliaire illisible : {e}"))
+    Error::Helper(format!("requête de l'auxiliaire illisible : {e}"))
 }
 
 fn result_path(req: &Path) -> PathBuf {
@@ -87,7 +87,7 @@ fn execute(r: &HelperRequest) -> Result<()> {
 
 #[cfg(not(windows))]
 fn execute(_: &HelperRequest) -> Result<()> {
-    Err(Error::Invalid(
+    Err(Error::Helper(
         "auxiliaire disponible sous Windows seulement".into(),
     ))
 }
@@ -116,16 +116,16 @@ fn launch_and_wait(req_path: &Path) -> Result<()> {
     };
     if let Err(e) = unsafe { ShellExecuteExW(&mut info) } {
         if e.code() == ERROR_CANCELLED.to_hresult() {
-            return Err(Error::Invalid(
+            return Err(Error::Helper(
                 "autorisation administrateur refusée : rien n'a été modifié".into(),
             ));
         }
-        return Err(Error::Invalid(format!(
+        return Err(Error::Helper(format!(
             "lancement de l'auxiliaire administrateur impossible : {e}"
         )));
     }
     if info.hProcess.is_invalid() {
-        return Err(Error::Invalid("auxiliaire administrateur non lancé".into()));
+        return Err(Error::Helper("auxiliaire administrateur non lancé".into()));
     }
     unsafe {
         WaitForSingleObject(info.hProcess, INFINITE);
@@ -138,7 +138,7 @@ fn launch_and_wait(req_path: &Path) -> Result<()> {
 
 #[cfg(not(windows))]
 fn launch_and_wait(_: &Path) -> Result<()> {
-    Err(Error::Invalid(
+    Err(Error::Helper(
         "runners Windows disponibles sous Windows seulement".into(),
     ))
 }

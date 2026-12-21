@@ -15,7 +15,7 @@ pub enum Error {
     ChecksumMissing(String),
     #[error("paquet {0} introuvable dans la release")]
     AssetMissing(String),
-    #[error("la commande « {command} » a échoué (code {code:?}) : {stderr}")]
+    #[error("la commande « {command} » a échoué{} : {stderr}", fmt_code(.code))]
     Command {
         command: String,
         code: Option<i32>,
@@ -31,8 +31,18 @@ pub enum Error {
     RunnerNotFound(String),
     #[error("entrée invalide : {0}")]
     Invalid(String),
+    /// Échec rapporté par l'auxiliaire administrateur (message déjà rédigé).
+    #[error("{0}")]
+    Helper(String),
     #[error("E/S : {0}")]
     Io(#[from] std::io::Error),
+}
+
+fn fmt_code(code: &Option<i32>) -> String {
+    match code {
+        Some(c) => format!(" (code {c})"),
+        None => String::new(),
+    }
 }
 
 impl From<reqwest::Error> for Error {
