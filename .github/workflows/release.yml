@@ -1,28 +1,54 @@
 name: Release
 
-# Publier une version : monter la version dans Cargo.toml (workspace) et package.json,
-# committer, puis pousser un tag du même numéro : git tag v0.2.0 && git push origin v0.2.0
+# Publier une version : monter `version` dans Cargo.toml (workspace) et package.json, puis pousser
+# sur main. Si aucune release vX.Y.Z n'existe encore, ce workflow construit l'installateur signé,
+# crée le tag et publie la release avec latest.json (lu par les mises à jour automatiques).
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  check:
+    name: Nouvelle version ?
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          pkg=$(node -p "require('./package.json').version")
+          if [ "$version" != "$pkg" ]; then
+            echo "Versions différentes : Cargo.toml $version, package.json $pkg" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "La release v$version existe déjà : rien à publier."
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
   release:
     name: Installateur signé et latest.json
+    needs: check
+    if: needs.check.outputs.release == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Le tag correspond à la version de l'appli
-        shell: bash
-        run: |
-          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          if [ "v$version" != "${GITHUB_REF_NAME}" ]; then
-            echo "Le tag ${GITHUB_REF_NAME} ne correspond pas à la version $version de Cargo.toml" >&2
-            exit 1
-          fi
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -37,8 +63,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: RunnerDeck ${{ github.ref_name }}
+          tagName: v${{ needs.check.outputs.version }}
+          releaseName: RunnerDeck v${{ needs.check.outputs.version }}
           releaseBody: Voir les changements dans l'historique des commits.
           releaseDraft: false
           prerelease: false

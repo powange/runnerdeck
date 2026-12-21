@@ -82,9 +82,9 @@ Conditions :
 - le dépôt doit être **public**, sinon l'appli ne peut pas lire les releases ;
 - les secrets `TAURI_SIGNING_PRIVATE_KEY` et `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` doivent être définis.
 
-Publier une version : monter `version` dans `Cargo.toml` (workspace) et `package.json`, committer,
-puis `git tag v0.2.0 && git push origin v0.2.0`. Le workflow « Release » construit l'installateur
-signé et publie la release avec `latest.json`.
+Publier une version : monter `version` dans `Cargo.toml` (workspace) et `package.json`, puis
+pousser sur `main`. Si la release de cette version n'existe pas encore, le workflow « Release »
+construit l'installateur signé, crée le tag et publie la release avec `latest.json`.
 
 ## Suite prévue
 
