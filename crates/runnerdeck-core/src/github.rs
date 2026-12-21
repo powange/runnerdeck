@@ -81,6 +81,74 @@ pub struct GhRunner {
     pub labels: Vec<Label>,
 }
 
+/// Job en cours d'exécution, tel que renvoyé par l'API des workflows.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+pub struct Job {
+    pub id: u64,
+    pub name: String,
+    pub status: String,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub runner_name: Option<String>,
+    #[serde(default)]
+    pub html_url: Option<String>,
+    #[serde(default)]
+    pub workflow_name: Option<String>,
+    #[serde(default)]
+    pub head_branch: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct JobList {
+    jobs: Vec<Job>,
+}
+
+#[derive(Deserialize)]
+struct RunRef {
+    id: u64,
+}
+
+#[derive(Deserialize)]
+struct RunList {
+    workflow_runs: Vec<RunRef>,
+}
+
+/// En-tête par lequel GitHub donne l'expiration du jeton (ex. « 2027-01-20 10:00:00 UTC »).
+const TOKEN_EXPIRATION_HEADER: &str = "github-authentication-token-expiration";
+
+/// Date (AAAA-MM-JJ) tirée de l'en-tête d'expiration, quel que soit le format de l'heure.
+pub fn parse_expiration(header: &str) -> Option<String> {
+    let date = header.trim().get(..10)?;
+    let b = date.as_bytes();
+    let ok = b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b.iter()
+            .enumerate()
+            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit());
+    ok.then(|| date.to_owned())
+}
+
+/// Nombre de jours entre aujourd'hui (UTC) et la date AAAA-MM-JJ ; négatif si elle est passée.
+pub fn days_until(date: &str, now_unix: u64) -> Option<i64> {
+    let y: i64 = date.get(0..4)?.parse().ok()?;
+    let m: i64 = date.get(5..7)?.parse().ok()?;
+    let d: i64 = date.get(8..10)?.parse().ok()?;
+    Some(days_from_civil(y, m, d) - (now_unix / 86_400) as i64)
+}
+
+/// Jours depuis le 1970-01-01 (algorithme de H. Hinnant).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
 #[derive(Deserialize)]
 struct RunnerList {
     runners: Vec<GhRunner>,
@@ -179,8 +247,57 @@ impl GitHub {
     }
 
     pub async fn user(&self) -> Result<User> {
+        Ok(self.user_with_expiration().await?.0)
+    }
+
+    /// Compte du jeton et date d'expiration du jeton (AAAA-MM-JJ), si GitHub la donne.
+    pub async fn user_with_expiration(&self) -> Result<(User, Option<String>)> {
+        let resp = self.send(self.req(reqwest::Method::GET, "user")).await?;
+        let expires = resp
+            .headers()
+            .get(TOKEN_EXPIRATION_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_expiration);
+        Ok((resp.json().await?, expires))
+    }
+
+    /// Jobs en cours d'un dépôt (au plus 20 exécutions de workflow en cours examinées).
+    pub async fn running_jobs(&self, owner: &str, repo: &str) -> Result<Vec<Job>> {
+        let path = format!("repos/{owner}/{repo}/actions/runs?status=in_progress&per_page=20");
+        let runs: RunList = self
+            .send(self.req(reqwest::Method::GET, &path))
+            .await?
+            .json()
+            .await?;
+        let mut jobs = Vec::new();
+        for run in runs.workflow_runs {
+            let path = format!(
+                "repos/{owner}/{repo}/actions/runs/{}/jobs?filter=latest&per_page=100",
+                run.id
+            );
+            let list: JobList = self
+                .send(self.req(reqwest::Method::GET, &path))
+                .await?
+                .json()
+                .await?;
+            jobs.extend(
+                list.jobs
+                    .into_iter()
+                    .filter(|j| j.status == "in_progress" && j.runner_name.is_some()),
+            );
+        }
+        Ok(jobs)
+    }
+
+    /// Dépôts d'une organisation, les plus récemment poussés d'abord (pour trouver les jobs
+    /// des runners d'organisation).
+    pub async fn org_repos_recent(&self, org: &str, max: u32) -> Result<Vec<Repo>> {
+        let path = format!(
+            "orgs/{org}/repos?sort=pushed&direction=desc&per_page={}",
+            max.clamp(1, 100)
+        );
         Ok(self
-            .send(self.req(reqwest::Method::GET, "user"))
+            .send(self.req(reqwest::Method::GET, &path))
             .await?
             .json()
             .await?)
@@ -302,6 +419,34 @@ mod tests {
         assert_eq!(l.runners[0].name, "pc-wsl-1");
         assert!(l.runners[0].busy);
         assert_eq!(l.runners[0].labels[1].name, "pc");
+    }
+
+    #[test]
+    fn expiration_du_jeton() {
+        assert_eq!(
+            parse_expiration("2027-01-20 10:00:00 UTC").as_deref(),
+            Some("2027-01-20")
+        );
+        assert_eq!(
+            parse_expiration("2027-01-20 10:00:00 +0100").as_deref(),
+            Some("2027-01-20")
+        );
+        assert_eq!(parse_expiration("bientôt"), None);
+        // 2026-12-21 00:00 UTC = 1_797_811_200
+        assert_eq!(days_until("2026-12-28", 1_797_811_200), Some(7));
+        assert_eq!(days_until("2026-12-20", 1_797_811_200 + 3600), Some(-1));
+        assert_eq!(days_until("2027-03-01", 1_797_811_200), Some(70));
+    }
+
+    #[test]
+    fn lecture_jobs() {
+        let json = r#"{"total_count":2,"jobs":[
+          {"id":1,"name":"build","status":"in_progress","started_at":"2026-12-21T16:00:00Z","runner_name":"pc-wsl-1","html_url":"https://github.com/powange/app/actions/runs/9/job/1","workflow_name":"CI","head_branch":"main"},
+          {"id":2,"name":"test","status":"queued","started_at":null,"runner_name":null}]}"#;
+        let l: JobList = serde_json::from_str(json).unwrap();
+        assert_eq!(l.jobs.len(), 2);
+        assert_eq!(l.jobs[0].runner_name.as_deref(), Some("pc-wsl-1"));
+        assert_eq!(l.jobs[1].started_at, None);
     }
 
     #[test]

@@ -1,12 +1,14 @@
 //! Commandes Tauri appelées par l'interface. Aucune ne renvoie de secret.
 
+use crate::refresh::RunnersUpdate;
 use crate::state::AppState;
+use runnerdeck_core::github::{days_until, Job};
 use runnerdeck_core::github::{GhRunner, Scope};
 use runnerdeck_core::inventory::{Config, DockerMode, RunnerKind};
 use runnerdeck_core::ops::{self, AddRequest, Ctx, Progress, WinCtx};
 use runnerdeck_core::redact::redact;
 use runnerdeck_core::secrets::GITHUB_TOKEN;
-use runnerdeck_core::state::{merge, RunnerView};
+use runnerdeck_core::state::{attach_jobs, merge, RunnerView, Status};
 use runnerdeck_core::winrunner::{self, HelperOp, HelperRequest};
 use runnerdeck_core::wintools::{self, Tool, ToolsStatus};
 use runnerdeck_core::wsl::{self, Prereqs, ServiceAction};
@@ -35,24 +37,41 @@ type R<T> = Result<T, UiError>;
 #[derive(Serialize)]
 pub struct Account {
     login: String,
+    /// Date d'expiration du jeton (AAAA-MM-JJ), si GitHub la donne.
+    expires: Option<String>,
+    /// Jours restants avant l'expiration (négatif : expiré).
+    days_left: Option<i64>,
+}
+
+fn account(state: &AppState, login: String, expires: Option<String>) -> Account {
+    crate::refresh::set_token_expiration(state, expires.clone());
+    let days_left = expires
+        .as_deref()
+        .and_then(|d| days_until(d, crate::refresh::now_unix()));
+    Account {
+        login,
+        expires,
+        days_left,
+    }
 }
 
 #[tauri::command]
 pub async fn auth_save_token(state: State<'_, AppState>, token: String) -> R<Account> {
     let token = SecretString::from(token.trim().to_owned());
     let gh = GitHub::new(token.clone())?;
-    let user = gh.user().await?;
+    let (user, expires) = gh.user_with_expiration().await?;
     state.secrets.set(GITHUB_TOKEN, &token)?;
-    tracing::info!(login = %user.login, "jeton GitHub enregistré");
-    Ok(Account { login: user.login })
+    tracing::info!(login = %user.login, ?expires, "jeton GitHub enregistré");
+    Ok(account(&state, user.login, expires))
 }
 
 #[tauri::command]
 pub async fn auth_status(state: State<'_, AppState>) -> R<Option<Account>> {
     match state.github() {
-        Ok(gh) => Ok(Some(Account {
-            login: gh.user().await?.login,
-        })),
+        Ok(gh) => {
+            let (user, expires) = gh.user_with_expiration().await?;
+            Ok(Some(account(&state, user.login, expires)))
+        }
         Err(Error::NoToken) => Ok(None),
         Err(e) => Err(e.into()),
     }
@@ -137,12 +156,98 @@ pub async fn collect_runners(state: &AppState) -> runnerdeck_core::Result<Vec<Ru
             RunnerKind::Windows => wit.next().unwrap_or(false),
         })
         .collect();
-    Ok(merge(&cfg.runners, &active, &gh_lists))
+    let mut views = merge(&cfg.runners, &active, &gh_lists);
+    if let Ok(gh) = state.github() {
+        let jobs = running_jobs(state, &gh, &views).await;
+        attach_jobs(&mut views, &jobs);
+    }
+    Ok(views)
 }
 
+/// Durée de vie du cache des dépôts d'une organisation.
+const ORG_REPOS_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+/// Dépôts d'une organisation examinés au plus pour trouver les jobs de ses runners.
+const ORG_REPOS_MAX: u32 = 15;
+
+/// Jobs en cours, seulement pour les cibles qui ont au moins un runner occupé. Pour une
+/// organisation, on parcourt ses dépôts les plus récemment poussés jusqu'à avoir trouvé le job
+/// de chaque runner occupé.
+async fn running_jobs(
+    state: &AppState,
+    gh: &GitHub,
+    views: &[RunnerView],
+) -> HashMap<Scope, Vec<Job>> {
+    let mut out: HashMap<Scope, Vec<Job>> = HashMap::new();
+    let mut busy: HashMap<Scope, Vec<&str>> = HashMap::new();
+    for v in views.iter().filter(|v| v.status == Status::Busy) {
+        busy.entry(v.scope.clone()).or_default().push(&v.name);
+    }
+    for (scope, names) in busy {
+        let repos: Vec<(String, String)> = match &scope {
+            Scope::Repo { owner, repo } => vec![(owner.clone(), repo.clone())],
+            Scope::Org { org } => org_repos(state, gh, org)
+                .await
+                .into_iter()
+                .map(|r| (org.clone(), r))
+                .collect(),
+        };
+        let mut found: Vec<Job> = Vec::new();
+        for (owner, repo) in repos {
+            match gh.running_jobs(&owner, &repo).await {
+                Ok(jobs) => found.extend(jobs),
+                Err(e) => {
+                    tracing::debug!(%owner, %repo, "jobs en cours illisibles : {}", redact(&e.to_string()));
+                }
+            }
+            let all_found = names
+                .iter()
+                .all(|n| found.iter().any(|j| j.runner_name.as_deref() == Some(*n)));
+            if all_found {
+                break;
+            }
+        }
+        out.insert(scope, found);
+    }
+    out
+}
+
+async fn org_repos(state: &AppState, gh: &GitHub, org: &str) -> Vec<String> {
+    if let Some((at, list)) = state.org_repos.lock().unwrap().get(org) {
+        if at.elapsed() < ORG_REPOS_TTL {
+            return list.clone();
+        }
+    }
+    match gh.org_repos_recent(org, ORG_REPOS_MAX).await {
+        Ok(repos) => {
+            let names: Vec<String> = repos.into_iter().map(|r| r.name).collect();
+            state
+                .org_repos
+                .lock()
+                .unwrap()
+                .insert(org.to_owned(), (std::time::Instant::now(), names.clone()));
+            names
+        }
+        Err(e) => {
+            tracing::debug!(%org, "dépôts de l'organisation illisibles : {}", redact(&e.to_string()));
+            vec![]
+        }
+    }
+}
+
+/// Dernier état connu (sans rien interroger), ou actualisation immédiate si `force` ou s'il
+/// n'y en a pas encore.
 #[tauri::command]
-pub async fn runners_list(state: State<'_, AppState>) -> R<Vec<RunnerView>> {
-    Ok(collect_runners(&state).await?)
+pub async fn runners_list(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    force: Option<bool>,
+) -> R<RunnersUpdate> {
+    if !force.unwrap_or(false) {
+        if let Some(u) = state.last_update.lock().unwrap().clone() {
+            return Ok(u);
+        }
+    }
+    Ok(crate::refresh::refresh_now(&app).await?)
 }
 
 #[tauri::command]
@@ -177,6 +282,17 @@ pub struct Settings {
     win_name_prefix: String,
     win_default_labels: Vec<String>,
     watched_scopes: Vec<Scope>,
+    #[serde(default = "yes")]
+    start_with_windows: bool,
+    #[serde(default)]
+    weekly_cleanup: bool,
+    /// Lecture seule : date du dernier nettoyage (secondes depuis 1970).
+    #[serde(default)]
+    last_cleanup: Option<u64>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl From<&Config> for Settings {
@@ -190,6 +306,9 @@ impl From<&Config> for Settings {
             win_name_prefix: c.win_name_prefix.clone(),
             win_default_labels: c.win_default_labels.clone(),
             watched_scopes: c.watched_scopes.clone(),
+            start_with_windows: c.start_with_windows,
+            weekly_cleanup: c.weekly_cleanup,
+            last_cleanup: c.last_cleanup,
         }
     }
 }
@@ -212,7 +331,10 @@ pub fn settings_set(app: AppHandle, state: State<'_, AppState>, settings: Settin
         c.win_name_prefix = settings.win_name_prefix;
         c.win_default_labels = settings.win_default_labels;
         c.watched_scopes = settings.watched_scopes;
+        c.start_with_windows = settings.start_with_windows;
+        c.weekly_cleanup = settings.weekly_cleanup;
     })?;
+    crate::autostart::sync(&app, cfg.start_with_windows);
     crate::keepalive::refresh(&app);
     Ok(Settings::from(&cfg))
 }
@@ -361,15 +483,20 @@ async fn win_service_ctl(service: String, action: ServiceAction) -> runnerdeck_c
 pub async fn service_all(state: &AppState, action: ServiceAction) -> runnerdeck_core::Result<()> {
     let cfg = state.config();
     let mut first_err = None;
-    for r in &cfg.runners {
-        let res = match (r.kind, &cfg.wsl_distro) {
-            (RunnerKind::Wsl, Some(distro)) => {
-                wsl::service_ctl(&state.exec, distro, &r.service, action).await
-            }
-            (RunnerKind::Wsl, None) => Ok(()),
-            (RunnerKind::Windows, _) => win_service_ctl(r.service.clone(), action).await,
-        };
-        if let Err(e) = res {
+    // Runners WSL : un seul appel à `wsl.exe` pour tous.
+    let wsl_services: Vec<String> = cfg
+        .runners
+        .iter()
+        .filter(|r| r.kind == RunnerKind::Wsl)
+        .map(|r| r.service.clone())
+        .collect();
+    if let (Some(distro), false) = (&cfg.wsl_distro, wsl_services.is_empty()) {
+        if let Err(e) = wsl::services_ctl(&state.exec, distro, &wsl_services, action).await {
+            first_err.get_or_insert(e);
+        }
+    }
+    for r in cfg.runners.iter().filter(|r| r.kind == RunnerKind::Windows) {
+        if let Err(e) = win_service_ctl(r.service.clone(), action).await {
             first_err.get_or_insert(e);
         }
     }
@@ -379,6 +506,49 @@ pub async fn service_all(state: &AppState, action: ServiceAction) -> runnerdeck_
 #[tauri::command]
 pub async fn runners_service_all(state: State<'_, AppState>, action: ServiceAction) -> R<()> {
     Ok(service_all(&state, action).await?)
+}
+
+/// Libère de l'espace pour les runners WSL : Docker (conteneurs arrêtés, images inutilisées et
+/// cache de build de plus d'une semaine) et anciens journaux. Avec `include_work`, vide aussi les
+/// dossiers de travail des runners WSL libres, en les arrêtant le temps du nettoyage.
+#[tauri::command]
+pub async fn disk_cleanup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    include_work: bool,
+) -> R<String> {
+    let distro = state.distro()?;
+    let _guard = state.op_lock.lock().await;
+    let mut report = wsl::cleanup(&state.exec, &distro).await?;
+    if include_work {
+        let cfg = state.config();
+        let views = collect_runners(&state).await?;
+        let idle: Vec<_> = views
+            .iter()
+            .filter(|v| v.local && v.status == Status::Idle)
+            .filter_map(|v| cfg.find(&v.scope, &v.name))
+            .filter(|r| r.kind == RunnerKind::Wsl)
+            .collect();
+        let services: Vec<String> = idle.iter().map(|r| r.service.clone()).collect();
+        let dirs: Vec<String> = idle.iter().map(|r| r.dir.clone()).collect();
+        if services.is_empty() {
+            report.push_str("\nDossiers de travail : aucun runner WSL libre en ce moment.");
+        } else {
+            wsl::services_ctl(&state.exec, &distro, &services, ServiceAction::Stop).await?;
+            let cleaned = wsl::clean_work(&state.exec, &distro, &dirs).await;
+            // On relance les runners même si le nettoyage a échoué.
+            let restarted =
+                wsl::services_ctl(&state.exec, &distro, &services, ServiceAction::Start).await;
+            report.push('\n');
+            report.push_str(&cleaned?);
+            restarted?;
+        }
+    }
+    state.update_config(|c| c.last_cleanup = Some(crate::refresh::now_unix()))?;
+    tracing::info!("nettoyage :\n{report}");
+    drop(_guard);
+    let _ = crate::refresh::refresh_now(&app).await;
+    Ok(report)
 }
 
 #[tauri::command]

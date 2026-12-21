@@ -3,7 +3,7 @@
 Gestionnaire de runners GitHub Actions auto-hébergés pour Windows : ajouter, supprimer, démarrer et
 arrêter des runners, sans ligne de commande.
 
-**État : v0.2, runners Linux dans WSL2 et runners Windows natifs.**
+**État : v0.3, runners Linux dans WSL2 et runners Windows natifs.**
 
 ## Ce que fait l'appli
 
@@ -18,8 +18,18 @@ arrêter des runners, sans ligne de commande.
 - Suppression propre : service, désenregistrement GitHub (`config.sh remove`, ou l'API en repli), fichiers.
 - Démarrer et arrêter un runner, ou tous.
 - Journal systemd de chaque runner.
+- Job en cours de chaque runner occupé (workflow, job, branche, durée), avec un lien vers GitHub.
+  Pour un runner d'organisation, l'appli cherche le job dans les 15 dépôts poussés le plus récemment.
 - Icône dans la barre des tâches : infobulle « N occupés / M libres », menu rapide.
   Fermer la fenêtre la cache ; les runners tournent de toute façon comme services.
+- Démarrage avec Windows (réglage, activé par défaut) : fenêtre cachée, sans UAC.
+- Une seule actualisation, faite en tâche de fond : la page affiche le résultat sans interroger
+  WSL elle-même. Chaque appel à `wsl.exe` est limité dans le temps (90 s, 20 min pour les
+  installations) : un WSL bloqué ne fige plus l'appli.
+- Alerte 7 jours avant l'expiration du jeton GitHub (tableau, réglages, infobulle).
+- Libérer de l'espace (réglages) : conteneurs arrêtés, images Docker inutilisées et cache de build
+  de plus de 7 jours, anciens journaux des runners ; en option, dossiers de travail des runners
+  libres. Le nettoyage peut aussi tourner chaque semaine (sans arrêter les runners).
 
 ## Prérequis
 
@@ -33,8 +43,8 @@ arrêter des runners, sans ligne de commande.
 - Docker, au choix dans les réglages :
   - **Docker Engine** dans la distribution (l'assistant peut l'installer ou le démarrer) ;
   - **Docker Desktop** avec l'intégration WSL de la distribution. RunnerDeck vérifie alors
-    `docker info` à chaque actualisation : si Docker Desktop ne répond pas, il met les runners
-    en pause pour qu'ils ne prennent pas de jobs voués à l'échec, et les relance quand Docker revient.
+    `docker info` à chaque actualisation : si Docker Desktop ne répond pas trois fois de suite, il met les runners libres
+    en pause pour qu'ils ne prennent pas de jobs voués à l'échec (un runner occupé finit d'abord son job), et les relance quand Docker revient.
 - Un jeton fine-grained sur tes dépôts avec **Administration : lecture et écriture** et
   **Actions : lecture**.
 
@@ -116,6 +126,5 @@ construit l'installateur signé, crée le tag et publie la release avec `latest.
 
 ## Suite prévue
 
-- v0.3 : job en cours (workflow, job, durée), aperçu au clic sur l'icône, notification d'échec.
-- v0.4 : démarrage avec Windows, mise à jour de `actions/runner`.
+- v0.4 : aperçu au clic sur l'icône, notification d'échec, mise à jour de `actions/runner`.
 - v1.0 : mode jeu, limites de ressources WSL.

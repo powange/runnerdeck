@@ -1,6 +1,6 @@
 //! Calcul de l'état affiché de chaque runner, à partir des services locaux et de l'API GitHub.
 
-use crate::github::{GhRunner, Scope};
+use crate::github::{GhRunner, Job, Scope};
 use crate::inventory::{LocalRunner, RunnerKind};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -39,6 +39,38 @@ pub struct RunnerView {
     pub status: Status,
     pub local: bool,
     pub github_id: Option<u64>,
+    /// Job en cours, si le runner est occupé et que GitHub l'a trouvé.
+    pub job: Option<JobInfo>,
+}
+
+/// Job en cours sur un runner occupé.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct JobInfo {
+    pub workflow: String,
+    pub name: String,
+    pub branch: Option<String>,
+    pub url: Option<String>,
+    /// Début du job (ISO 8601, UTC) : l'interface en tire la durée.
+    pub started_at: Option<String>,
+}
+
+/// Associe à chaque runner occupé le job en cours qui porte son nom, dans la même cible.
+pub fn attach_jobs(views: &mut [RunnerView], jobs: &HashMap<Scope, Vec<Job>>) {
+    for v in views.iter_mut().filter(|v| v.status == Status::Busy) {
+        let Some(job) = jobs.get(&v.scope).and_then(|list| {
+            list.iter()
+                .find(|j| j.runner_name.as_deref() == Some(&v.name))
+        }) else {
+            continue;
+        };
+        v.job = Some(JobInfo {
+            workflow: job.workflow_name.clone().unwrap_or_default(),
+            name: job.name.clone(),
+            branch: job.head_branch.clone(),
+            url: job.html_url.clone(),
+            started_at: job.started_at.clone(),
+        });
+    }
 }
 
 fn gh_status(r: &GhRunner) -> Status {
@@ -84,6 +116,7 @@ pub fn merge(
             status,
             local: true,
             github_id: remote.map(|g| g.id),
+            job: None,
         });
     }
     let mut scopes: Vec<&Scope> = gh.keys().collect();
@@ -102,6 +135,7 @@ pub fn merge(
                 status: gh_status(g),
                 local: false,
                 github_id: Some(g.id),
+                job: None,
             });
         }
     }
@@ -181,6 +215,33 @@ mod tests {
         );
         assert_eq!(v[4].kind, ViewKind::Remote);
         assert_eq!(summary(&v), (1, 1));
+    }
+
+    #[test]
+    fn job_en_cours() {
+        let mut map = HashMap::new();
+        map.insert(
+            scope(),
+            vec![gh(1, "a", "online", true), gh(2, "b", "online", false)],
+        );
+        let mut v = merge(&[local("a"), local("b")], &[true, true], &map);
+        let job = |runner: &str| Job {
+            id: 5,
+            name: "build".into(),
+            status: "in_progress".into(),
+            started_at: Some("2026-12-21T16:00:00Z".into()),
+            runner_name: Some(runner.into()),
+            html_url: None,
+            workflow_name: Some("CI".into()),
+            head_branch: Some("main".into()),
+        };
+        let mut jobs = HashMap::new();
+        jobs.insert(scope(), vec![job("a"), job("b")]);
+        attach_jobs(&mut v, &jobs);
+        let j = v[0].job.as_ref().unwrap();
+        assert_eq!((j.workflow.as_str(), j.name.as_str()), ("CI", "build"));
+        // b est libre côté GitHub : pas de job affiché.
+        assert!(v[1].job.is_none());
     }
 
     #[test]

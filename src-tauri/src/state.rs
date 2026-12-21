@@ -18,8 +18,14 @@ pub struct AppState {
     pub keepalive: Mutex<Option<tokio::process::Child>>,
     /// Garde-fou Docker Desktop : état de Docker et services arrêtés faute de Docker.
     pub docker_guard: Mutex<crate::docker_guard::GuardState>,
-    /// Une seule opération d'ajout ou de suppression à la fois.
+    /// Une seule opération d'ajout, de suppression ou de nettoyage à la fois.
     pub op_lock: tokio::sync::Mutex<()>,
+    /// Dernier état publié à l'interface par la boucle d'actualisation.
+    pub last_update: Mutex<Option<crate::refresh::RunnersUpdate>>,
+    /// Expiration du jeton GitHub, relue toutes les six heures.
+    pub token: Mutex<crate::refresh::TokenInfo>,
+    /// Dépôts récents des organisations (pour trouver les jobs des runners d'organisation).
+    pub org_repos: Mutex<std::collections::HashMap<String, (std::time::Instant, Vec<String>)>>,
 }
 
 impl AppState {

@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { h, resolveComponent } from 'vue'
 import type { TableColumn, DropdownMenuItem } from '@nuxt/ui'
-import type { GuardState, RunnerView, Settings } from '~/types'
-import { KIND_LABEL, STATUS_COLOR, STATUS_LABEL } from '~/types'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { openUrl } from '@tauri-apps/plugin-opener'
+import type { GuardState, RunnerView, RunnersUpdate } from '~/types'
+import { KIND_LABEL, STATUS_COLOR, STATUS_LABEL, elapsedSince, tokenWarning } from '~/types'
 
 const UBadge = resolveComponent('UBadge')
 const UButton = resolveComponent('UButton')
@@ -17,14 +19,22 @@ const loading = ref(false)
 const connected = ref<boolean | null>(null)
 const lastUpdate = ref<Date | null>(null)
 const installing = useState('wizard-installing', () => false)
-const guard = ref<GuardState>({ docker_ok: null, paused: [] })
+const guard = ref<GuardState>({ docker_ok: null, paused: [], failures: 0 })
+const tokenDaysLeft = ref<number | null>(null)
+const tokenAlert = computed(() => tokenWarning(tokenDaysLeft.value))
 
-async function refresh() {
+function apply(u: RunnersUpdate) {
+  runners.value = u.runners
+  guard.value = u.guard
+  tokenDaysLeft.value = u.token_days_left
+  lastUpdate.value = new Date(u.updated_at)
+}
+
+/** Sans `force`, lit le dernier état publié par la boucle de fond (aucun appel à WSL). */
+async function refresh(force = true) {
   loading.value = true
   try {
-    runners.value = await call<RunnerView[]>('runners_list', undefined, { silent: true })
-    guard.value = await call<GuardState>('docker_guard_status', undefined, { silent: true })
-    lastUpdate.value = new Date()
+    apply(await call<RunnersUpdate>('runners_list', { force }, { silent: true }))
   }
   catch { /* l'état reste affiché ; l'erreur est dans le journal */ }
   finally {
@@ -32,14 +42,21 @@ async function refresh() {
   }
 }
 
-let timer: ReturnType<typeof setInterval> | undefined
+// Horloge pour la durée des jobs en cours.
+const now = ref(Date.now())
+let clock: ReturnType<typeof setInterval> | undefined
+let unlisten: UnlistenFn | undefined
 onMounted(async () => {
+  clock = setInterval(() => { now.value = Date.now() }, 1000)
+  // L'actualisation est faite par la boucle de fond de l'appli : on écoute ses résultats.
+  unlisten = await listen<RunnersUpdate>('runners:updated', e => apply(e.payload))
   connected.value = !!(await call<{ login: string } | null>('auth_status', undefined, { silent: true }).catch(() => null))
-  const settings = await call<Settings>('settings_get')
-  await refresh()
-  timer = setInterval(refresh, Math.max(5, settings.refresh_seconds) * 1000)
+  await refresh(false)
 })
-onBeforeUnmount(() => clearInterval(timer))
+onBeforeUnmount(() => {
+  clearInterval(clock)
+  unlisten?.()
+})
 
 const busy = computed(() => runners.value.filter(r => r.local && r.status === 'busy').length)
 const idle = computed(() => runners.value.filter(r => r.local && r.status === 'idle').length)
@@ -123,6 +140,30 @@ const columns: TableColumn<RunnerView>[] = [
     cell: ({ row }) => h(UBadge, { color: STATUS_COLOR[row.original.status], variant: 'subtle' }, () => STATUS_LABEL[row.original.status]),
   },
   {
+    id: 'job',
+    header: 'Job en cours',
+    cell: ({ row }) => {
+      const r = row.original
+      if (r.status !== 'busy') return null
+      const job = r.job
+      if (!job) return h('span', { class: 'text-xs text-muted' }, 'Job non trouvé')
+      const title = job.workflow ? `${job.workflow} › ${job.name}` : job.name
+      return h('div', { class: 'flex flex-col min-w-0' }, [
+        job.url
+          ? h('a', {
+              class: 'text-sm truncate text-primary hover:underline cursor-pointer',
+              title: 'Ouvrir le job sur GitHub',
+              onClick: () => openUrl(job.url!),
+            }, title)
+          : h('span', { class: 'text-sm truncate' }, title),
+        h('span', { class: 'text-xs text-muted' }, [
+          job.branch ? `${job.branch} · ` : '',
+          job.started_at ? `depuis ${elapsedSince(job.started_at, now.value)}` : '',
+        ].join('')),
+      ])
+    },
+  },
+  {
     id: 'actions',
     header: '',
     cell: ({ row }) => row.original.local
@@ -139,7 +180,7 @@ const columns: TableColumn<RunnerView>[] = [
       <UDashboardNavbar title="Runners">
         <template #right>
           <span v-if="lastUpdate" class="text-xs text-muted">Actualisé à {{ lastUpdate.toLocaleTimeString('fr-FR') }}</span>
-          <UButton icon="i-lucide-refresh-cw" color="neutral" variant="ghost" :loading="loading" aria-label="Actualiser" @click="refresh" />
+          <UButton icon="i-lucide-refresh-cw" color="neutral" variant="ghost" :loading="loading" aria-label="Actualiser" @click="refresh()" />
         </template>
       </UDashboardNavbar>
       <UDashboardToolbar>
@@ -160,6 +201,16 @@ const columns: TableColumn<RunnerView>[] = [
         title="Pas encore connecté à GitHub"
         description="Enregistre un jeton fine-grained dans les réglages pour voir et gérer tes runners."
         color="warning"
+        variant="subtle"
+        icon="i-lucide-key-round"
+        :actions="[{ label: 'Ouvrir les réglages', to: '/reglages' }]"
+        class="mb-4"
+      />
+      <UAlert
+        v-if="tokenAlert"
+        :title="tokenAlert"
+        description="Crée un nouveau jeton fine-grained avec les mêmes droits et enregistre-le dans les réglages."
+        :color="(tokenDaysLeft ?? 0) < 0 ? 'error' : 'warning'"
         variant="subtle"
         icon="i-lucide-key-round"
         :actions="[{ label: 'Ouvrir les réglages', to: '/reglages' }]"

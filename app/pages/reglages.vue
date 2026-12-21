@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import type { Settings } from '~/types'
+import type { Account, Settings } from '~/types'
+import { tokenWarning } from '~/types'
 
 const { call } = useBackend()
 const updater = useUpdater()
 const toast = useToast()
 
-const account = ref<{ login: string } | null>(null)
+const account = ref<Account | null>(null)
+const tokenAlert = computed(() => tokenWarning(account.value?.days_left ?? null))
 const token = ref('')
 const saving = ref(false)
 const settings = ref<Settings | null>(null)
@@ -13,14 +15,14 @@ const distros = ref<string[]>([])
 
 onMounted(async () => {
   settings.value = await call<Settings>('settings_get')
-  account.value = await call<{ login: string } | null>('auth_status', undefined, { silent: true }).catch(() => null)
+  account.value = await call<Account | null>('auth_status', undefined, { silent: true }).catch(() => null)
   distros.value = await call<string[]>('wsl_distros', undefined, { silent: true }).catch(() => [])
 })
 
 async function saveToken() {
   saving.value = true
   try {
-    account.value = await call<{ login: string }>('auth_save_token', { token: token.value })
+    account.value = await call<Account>('auth_save_token', { token: token.value })
     toast.add({ title: `Connecté en tant que ${account.value.login}`, color: 'success' })
   }
   finally {
@@ -32,6 +34,31 @@ async function saveToken() {
 async function forget() {
   await call('auth_forget')
   account.value = null
+}
+
+// Nettoyage du disque
+const cleaning = ref(false)
+const includeWork = ref(false)
+const cleanupReport = ref('')
+async function cleanup() {
+  cleaning.value = true
+  cleanupReport.value = ''
+  try {
+    cleanupReport.value = await call<string>('disk_cleanup', { includeWork: includeWork.value })
+    settings.value = await call<Settings>('settings_get')
+    toast.add({ title: 'Nettoyage terminé', color: 'success' })
+  }
+  catch { /* toast déjà affiché */ }
+  finally {
+    cleaning.value = false
+  }
+}
+const lastCleanup = computed(() => settings.value?.last_cleanup
+  ? new Date(settings.value.last_cleanup * 1000).toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' })
+  : null)
+
+function formatDate(d: string) {
+  return new Date(`${d}T00:00:00Z`).toLocaleDateString('fr-FR', { dateStyle: 'long', timeZone: 'UTC' })
 }
 
 async function saveSettings() {
@@ -53,9 +80,27 @@ async function saveSettings() {
           <template #header>
             Connexion GitHub
           </template>
-          <div v-if="account" class="flex items-center justify-between">
-            <span>Connecté en tant que <strong>{{ account.login }}</strong></span>
-            <UButton label="Oublier le jeton" color="neutral" variant="outline" @click="forget" />
+          <div v-if="account" class="space-y-3">
+            <div class="flex items-center justify-between">
+              <div>
+                <p>Connecté en tant que <strong>{{ account.login }}</strong></p>
+                <p v-if="account.expires" class="text-sm text-muted">
+                  Le jeton expire le {{ formatDate(account.expires) }}.
+                </p>
+                <p v-else class="text-sm text-muted">
+                  GitHub n'indique pas de date d'expiration pour ce jeton.
+                </p>
+              </div>
+              <UButton label="Oublier le jeton" color="neutral" variant="outline" @click="forget" />
+            </div>
+            <UAlert
+              v-if="tokenAlert"
+              :title="tokenAlert"
+              description="Crée un nouveau jeton avec les mêmes droits, clique sur « Oublier le jeton » puis enregistre le nouveau."
+              :color="(account.days_left ?? 0) < 0 ? 'error' : 'warning'"
+              variant="subtle"
+              icon="i-lucide-key-round"
+            />
           </div>
           <form v-else class="space-y-3" @submit.prevent="saveToken">
             <p class="text-sm text-muted">
@@ -132,7 +177,43 @@ async function saveSettings() {
             <UFormField label="Étiquettes par défaut (Windows)">
               <UInputTags v-model="settings.win_default_labels" class="w-full" />
             </UFormField>
+            <USwitch
+              v-model="settings.start_with_windows"
+              label="Démarrer avec Windows"
+              description="RunnerDeck se lance, fenêtre cachée, à l'ouverture de session : le garde-fou Docker Desktop et le maintien de WSL tournent sans que tu ouvres l'appli."
+            />
+            <USwitch
+              v-model="settings.weekly_cleanup"
+              label="Nettoyer le disque chaque semaine"
+              description="Docker et anciens journaux uniquement, sans arrêter les runners (voir plus bas)."
+            />
             <UButton label="Enregistrer" @click="saveSettings" />
+          </div>
+        </UCard>
+
+        <UCard v-if="settings">
+          <template #header>
+            Espace disque (runners WSL)
+          </template>
+          <div class="space-y-3">
+            <p class="text-sm text-muted">
+              Supprime les conteneurs arrêtés, les images Docker inutilisées et le cache de build de plus
+              de 7 jours, ainsi que les journaux des runners de plus de 7 jours.
+              <template v-if="settings.docker_mode === 'desktop'">
+                Avec Docker Desktop, le moteur est partagé avec le reste du PC : tes propres images
+                inutilisées depuis plus de 7 jours sont aussi supprimées.
+              </template>
+            </p>
+            <UCheckbox
+              v-model="includeWork"
+              label="Vider aussi les dossiers de travail des runners libres"
+              description="Chaque runner libre est arrêté quelques secondes, le temps du nettoyage. Le prochain job refera un checkout complet."
+            />
+            <div class="flex items-center gap-3">
+              <UButton icon="i-lucide-brush-cleaning" label="Libérer de l'espace" :loading="cleaning" :disabled="!settings.wsl_distro" @click="cleanup" />
+              <span v-if="lastCleanup" class="text-xs text-muted">Dernier nettoyage : {{ lastCleanup }}</span>
+            </div>
+            <pre v-if="cleanupReport" class="text-xs whitespace-pre-wrap font-mono bg-elevated rounded p-3">{{ cleanupReport }}</pre>
           </div>
         </UCard>
       </div>

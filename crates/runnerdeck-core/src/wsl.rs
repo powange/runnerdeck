@@ -4,11 +4,12 @@
 //! les valeurs variables sont transmises en arguments positionnels de `bash -c`, jamais
 //! interpolées dans le script. Les jetons passent uniquement par l'entrée standard.
 
-use crate::exec::{run_checked, Exec, Output};
+use crate::exec::{run_checked, run_checked_timeout, Exec, Output, DEFAULT_TIMEOUT, LONG_TIMEOUT};
 use crate::inventory::DockerMode;
 use crate::{Error, Result};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 pub const WSL: &str = "wsl.exe";
 /// Utilisateur Linux qui exécute les runners.
@@ -48,13 +49,38 @@ async fn bash(
     positional: &[&str],
     stdin: Option<&[u8]>,
 ) -> Result<Output> {
+    bash_t(
+        exec,
+        distro,
+        user,
+        cd,
+        script,
+        positional,
+        stdin,
+        DEFAULT_TIMEOUT,
+    )
+    .await
+}
+
+/// Comme `bash`, avec un délai choisi (opérations longues : apt, téléchargements, enregistrement).
+#[allow(clippy::too_many_arguments)]
+async fn bash_t(
+    exec: &dyn Exec,
+    distro: &str,
+    user: &str,
+    cd: Option<&str>,
+    script: &str,
+    positional: &[&str],
+    stdin: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<Output> {
     let a = args(distro, user, cd, script, positional);
-    match run_checked(exec, WSL, &a, stdin).await {
+    match run_checked_timeout(exec, WSL, &a, stdin, timeout).await {
         // Le service WSL ne répond pas toujours du premier coup (réveil de la VM, appels simultanés) :
         // une seconde tentative après une courte pause suffit en général.
         Err(Error::Command { stderr, .. }) if is_wsl_service_hiccup(&stderr) => {
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-            run_checked(exec, WSL, &a, stdin).await.map_err(|e| match e {
+            run_checked_timeout(exec, WSL, &a, stdin, timeout).await.map_err(|e| match e {
                 Error::Command { stderr, .. } if is_wsl_service_hiccup(&stderr) => Error::Wsl(
                     "le service WSL ne répond pas. Ferme les terminaux WSL bloqués ou lance « wsl --shutdown », puis réessaie.".into(),
                 ),
@@ -256,7 +282,17 @@ if id -u runner >/dev/null 2>&1; then usermod -aG docker runner; fi
 
 /// Installe Docker Engine s'il manque (script officiel get.docker.com), puis l'active et le démarre.
 pub async fn setup_docker(exec: &dyn Exec, distro: &str) -> Result<()> {
-    bash(exec, distro, "root", None, DOCKER_SCRIPT, &[], None).await?;
+    bash_t(
+        exec,
+        distro,
+        "root",
+        None,
+        DOCKER_SCRIPT,
+        &[],
+        None,
+        LONG_TIMEOUT,
+    )
+    .await?;
     Ok(())
 }
 
@@ -280,7 +316,7 @@ pub async fn extract(
     dir: &str,
 ) -> Result<()> {
     check_dir(dir)?;
-    bash(
+    bash_t(
         exec,
         distro,
         "root",
@@ -288,6 +324,7 @@ pub async fn extract(
         EXTRACT_SCRIPT,
         &[archive_windows_path, dir],
         None,
+        LONG_TIMEOUT,
     )
     .await?;
     Ok(())
@@ -315,7 +352,7 @@ pub async fn configure(
     validate_labels(labels)?;
     let stdin = format!("{}\n", token.expose_secret());
     let labels = labels.join(",");
-    bash(
+    bash_t(
         exec,
         distro,
         RUNNER_USER,
@@ -323,6 +360,7 @@ pub async fn configure(
         CONFIG_SCRIPT,
         &[url, name, &labels],
         Some(stdin.as_bytes()),
+        LONG_TIMEOUT,
     )
     .await?;
     Ok(())
@@ -338,7 +376,7 @@ cat .service
 /// Installe et démarre le service systemd ; renvoie son nom.
 pub async fn install_service(exec: &dyn Exec, distro: &str, dir: &str) -> Result<String> {
     check_dir(dir)?;
-    let out = bash(
+    let out = bash_t(
         exec,
         distro,
         "root",
@@ -346,6 +384,7 @@ pub async fn install_service(exec: &dyn Exec, distro: &str, dir: &str) -> Result
         SERVICE_INSTALL_SCRIPT,
         &[],
         None,
+        LONG_TIMEOUT,
     )
     .await?;
     let name = out
@@ -394,7 +433,7 @@ pub async fn unconfigure(
 ) -> Result<()> {
     check_dir(dir)?;
     let stdin = format!("{}\n", token.expose_secret());
-    bash(
+    bash_t(
         exec,
         distro,
         RUNNER_USER,
@@ -402,6 +441,7 @@ pub async fn unconfigure(
         UNCONFIG_SCRIPT,
         &[],
         Some(stdin.as_bytes()),
+        LONG_TIMEOUT,
     )
     .await?;
     Ok(())
@@ -435,18 +475,35 @@ pub async fn service_ctl(
     service: &str,
     action: ServiceAction,
 ) -> Result<()> {
-    check_service(service)?;
+    services_ctl(exec, distro, &[service.to_owned()], action).await
+}
+
+/// Démarre ou arrête plusieurs services en un seul appel à `wsl.exe` (systemctl en accepte plusieurs).
+pub async fn services_ctl(
+    exec: &dyn Exec,
+    distro: &str,
+    services: &[String],
+    action: ServiceAction,
+) -> Result<()> {
+    if services.is_empty() {
+        return Ok(());
+    }
+    for s in services {
+        check_service(s)?;
+    }
     let verb = match action {
         ServiceAction::Start => "start",
         ServiceAction::Stop => "stop",
     };
+    let mut positional = vec![verb];
+    positional.extend(services.iter().map(String::as_str));
     bash(
         exec,
         distro,
         "root",
         None,
-        r#"systemctl "$1" "$2""#,
-        &[verb, service],
+        r#"v="$1"; shift; systemctl "$v" "$@""#,
+        &positional,
         None,
     )
     .await?;
@@ -538,12 +595,126 @@ pub async fn runner_version(exec: &dyn Exec, distro: &str, dir: &str) -> Result<
     Ok(out.stdout_text().trim().to_owned())
 }
 
+/// Ancienneté minimale (en jours) de ce que le nettoyage supprime.
+pub const CLEANUP_DAYS: u32 = 7;
+
+const CLEANUP_SCRIPT: &str = r#"
+days="$1"
+h=$((days * 24))
+d() { runuser -u runner -- "$@"; }
+if d timeout 20 docker info >/dev/null 2>&1; then
+  r=$(d docker container prune -f --filter "until=${h}h" 2>&1 | grep -iE 'reclaimed|^total' | tail -n1)
+  echo "Conteneurs arrêtés : ${r:-rien à supprimer}"
+  r=$(d docker image prune -af --filter "until=${h}h" 2>&1 | grep -iE 'reclaimed|^total' | tail -n1)
+  echo "Images inutilisées : ${r:-rien à supprimer}"
+  r=$(d docker builder prune -af --filter "until=${h}h" 2>&1 | grep -iE 'reclaimed|^total' | tail -n1)
+  echo "Cache de build : ${r:-rien à supprimer}"
+else
+  echo "Docker ne répond pas : rien n'a été nettoyé côté Docker."
+fi
+n=$(find "$2" -mindepth 3 -maxdepth 3 -path '*/_diag/*' -type f -mtime +"$days" -print -delete 2>/dev/null | wc -l)
+echo "Anciens journaux des runners supprimés : $n"
+"#;
+
+/// Nettoyage sans interruption : conteneurs arrêtés, images inutilisées et cache de build de plus
+/// de `CLEANUP_DAYS` jours, et anciens journaux `_diag` des runners. Renvoie un compte rendu.
+///
+/// Avec Docker Desktop, le moteur est partagé avec le reste du PC : les images inutilisées
+/// depuis une semaine sont supprimées, quelles qu'elles soient.
+pub async fn cleanup(exec: &dyn Exec, distro: &str) -> Result<String> {
+    let days = CLEANUP_DAYS.to_string();
+    let out = bash_t(
+        exec,
+        distro,
+        "root",
+        None,
+        CLEANUP_SCRIPT,
+        &[&days, RUNNERS_ROOT],
+        None,
+        LONG_TIMEOUT,
+    )
+    .await?;
+    Ok(out.stdout_text().trim().to_owned())
+}
+
+const CLEAN_WORK_SCRIPT: &str = r#"
+before=$(du -scm -- "${@/%//_work}" 2>/dev/null | tail -n1 | cut -f1)
+for d in "$@"; do
+  [ -d "$d/_work" ] && find "$d/_work" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+done
+echo "Dossiers de travail vidés : $# runner(s), ${before:-0} Mo libérés"
+"#;
+
+/// Vide `_work` des runners donnés. Les services doivent être arrêtés avant.
+pub async fn clean_work(exec: &dyn Exec, distro: &str, dirs: &[String]) -> Result<String> {
+    if dirs.is_empty() {
+        return Ok(String::new());
+    }
+    for d in dirs {
+        check_dir(d)?;
+    }
+    let refs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+    let out = bash_t(
+        exec,
+        distro,
+        "root",
+        None,
+        CLEAN_WORK_SCRIPT,
+        &refs,
+        None,
+        LONG_TIMEOUT,
+    )
+    .await?;
+    Ok(out.stdout_text().trim().to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::exec::mock::MockExec;
 
     const TOKEN: &str = "AABBCCDDEEFFGGHHIIJJKKLLMM123";
+
+    #[tokio::test]
+    async fn plusieurs_services_en_un_appel() {
+        let m = MockExec::new(|_| MockExec::ok(""));
+        let services = vec![
+            "actions.runner.powange-app.pc-wsl-1.service".to_owned(),
+            "actions.runner.powange-app.pc-wsl-2.service".to_owned(),
+        ];
+        services_ctl(&m, "Ubuntu", &services, ServiceAction::Start)
+            .await
+            .unwrap();
+        let calls = m.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            &calls[0].args[calls[0].args.len() - 3..],
+            &["start", services[0].as_str(), services[1].as_str()]
+        );
+        assert!(
+            services_ctl(&m, "Ubuntu", &["sshd.service".into()], ServiceAction::Stop)
+                .await
+                .is_err()
+        );
+        services_ctl(&m, "Ubuntu", &[], ServiceAction::Stop)
+            .await
+            .unwrap();
+        assert_eq!(m.calls().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn nettoyage_refuse_un_dossier_hors_racine() {
+        let m = MockExec::new(|_| MockExec::ok(""));
+        assert!(clean_work(&m, "Ubuntu", &["/home/runner".into()])
+            .await
+            .is_err());
+        assert!(
+            clean_work(&m, "Ubuntu", &["/opt/actions-runners/../etc".into()])
+                .await
+                .is_err()
+        );
+        assert!(m.calls().is_empty());
+    }
 
     #[tokio::test]
     async fn liste_des_distributions() {
