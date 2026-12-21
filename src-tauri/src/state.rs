@@ -39,6 +39,13 @@ impl AppState {
         GitHub::new(token)
     }
 
+    /// Lanceur de l'auxiliaire administrateur (UAC).
+    pub fn elevator(&self) -> crate::elevate::UacElevator {
+        crate::elevate::UacElevator {
+            work_dir: self.cache_dir.join("auxiliaire"),
+        }
+    }
+
     pub fn distro(&self) -> Result<String> {
         self.config().wsl_distro.ok_or_else(|| {
             Error::Config("choisis d'abord une distribution WSL dans les réglages".into())

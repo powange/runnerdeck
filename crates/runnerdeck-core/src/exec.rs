@@ -57,6 +57,14 @@ pub fn decode_text(bytes: &[u8]) -> String {
 #[async_trait]
 pub trait Exec: Send + Sync {
     async fn run(&self, program: &str, args: &[String], stdin: Option<&[u8]>) -> Result<Output>;
+
+    /// Comme `run`, avec des variables d'environnement secrètes (jamais dans la ligne de commande).
+    async fn run_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(&str, &secrecy::SecretString)],
+    ) -> Result<Output>;
 }
 
 /// Exécution réelle, sans fenêtre de console sous Windows.
@@ -105,6 +113,35 @@ impl Exec for SystemExec {
             pipe.shutdown().await?;
         }
         let out = child.wait_with_output().await?;
+        Ok(Output {
+            code: out.status.code(),
+            stdout: out.stdout,
+            stderr: out.stderr,
+        })
+    }
+
+    async fn run_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(&str, &secrecy::SecretString)],
+    ) -> Result<Output> {
+        use secrecy::ExposeSecret;
+        let mut cmd = tokio::process::Command::new(program);
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        for (k, v) in env {
+            cmd.env(k, v.expose_secret());
+        }
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let out = cmd.spawn()?.wait_with_output().await?;
         Ok(Output {
             code: out.status.code(),
             stdout: out.stdout,
@@ -169,6 +206,30 @@ pub async fn run_checked(
     }
 }
 
+/// Variante de `run_checked` avec variables d'environnement secrètes.
+pub async fn run_checked_env(
+    exec: &dyn Exec,
+    program: &str,
+    args: &[String],
+    env: &[(&str, &secrecy::SecretString)],
+) -> Result<Output> {
+    let out = exec.run_env(program, args, env).await?;
+    if out.success() {
+        return Ok(out);
+    }
+    let mut text = out.stderr_text();
+    if text.trim().is_empty() {
+        text = out.stdout_text();
+    }
+    let tail: Vec<&str> = text.lines().rev().take(5).collect();
+    let tail: Vec<&str> = tail.into_iter().rev().collect();
+    Err(Error::Command {
+        command: redact(&summarize(program, args)),
+        code: out.code,
+        stderr: redact(tail.join("\n").trim()),
+    })
+}
+
 #[cfg(test)]
 pub mod mock {
     //! Exécuteur factice qui enregistre les appels et renvoie des réponses programmées.
@@ -180,6 +241,8 @@ pub mod mock {
         pub program: String,
         pub args: Vec<String>,
         pub stdin: Option<Vec<u8>>,
+        /// Noms et valeurs des variables secrètes passées (pour vérifier qu'elles ne fuient pas en argument).
+        pub env: Vec<(String, String)>,
     }
 
     type Responder = Box<dyn Fn(&Call) -> Output + Send + Sync>;
@@ -220,6 +283,28 @@ pub mod mock {
                 program: program.into(),
                 args: args.to_vec(),
                 stdin: stdin.map(<[u8]>::to_vec),
+                env: vec![],
+            };
+            let out = (self.responder)(&call);
+            self.calls.lock().unwrap().push(call);
+            Ok(out)
+        }
+
+        async fn run_env(
+            &self,
+            program: &str,
+            args: &[String],
+            env: &[(&str, &secrecy::SecretString)],
+        ) -> Result<Output> {
+            use secrecy::ExposeSecret;
+            let call = Call {
+                program: program.into(),
+                args: args.to_vec(),
+                stdin: None,
+                env: env
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), v.expose_secret().to_owned()))
+                    .collect(),
             };
             let out = (self.responder)(&call);
             self.calls.lock().unwrap().push(call);

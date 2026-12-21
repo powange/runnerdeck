@@ -34,6 +34,16 @@ export interface Prereqs {
   docker_usable: boolean
 }
 
+export type RunnerKind = 'wsl' | 'windows'
+
+export type Tool = 'node' | 'rust' | 'build_tools'
+
+export interface WinPrereqs {
+  supported: boolean
+  account: boolean
+  tools: { node: boolean, rust: boolean, build_tools: boolean }
+}
+
 export type DockerMode = 'engine' | 'desktop'
 
 export interface GuardState {
@@ -47,6 +57,8 @@ export interface Settings {
   refresh_seconds: number
   default_labels: string[]
   wsl_name_prefix: string
+  win_name_prefix: string
+  win_default_labels: string[]
   watched_scopes: Scope[]
 }
 

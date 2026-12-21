@@ -120,11 +120,17 @@ async function saveSettings() {
             <UFormField label="Actualisation (secondes)">
               <UInputNumber v-model="settings.refresh_seconds" :min="5" :max="600" />
             </UFormField>
-            <UFormField label="Préfixe des noms">
+            <UFormField label="Préfixe des noms (WSL)">
               <UInput v-model="settings.wsl_name_prefix" />
             </UFormField>
-            <UFormField label="Étiquettes par défaut">
+            <UFormField label="Étiquettes par défaut (WSL)">
               <UInputTags v-model="settings.default_labels" class="w-full" />
+            </UFormField>
+            <UFormField label="Préfixe des noms (Windows)">
+              <UInput v-model="settings.win_name_prefix" />
+            </UFormField>
+            <UFormField label="Étiquettes par défaut (Windows)">
+              <UInputTags v-model="settings.win_default_labels" class="w-full" />
             </UFormField>
             <UButton label="Enregistrer" @click="saveSettings" />
           </div>

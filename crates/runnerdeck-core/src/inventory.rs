@@ -50,6 +50,10 @@ pub struct Config {
     pub default_labels: Vec<String>,
     /// Préfixe proposé pour les noms des runners WSL.
     pub wsl_name_prefix: String,
+    /// Préfixe proposé pour les noms des runners Windows.
+    pub win_name_prefix: String,
+    /// Étiquettes proposées par défaut pour les runners Windows.
+    pub win_default_labels: Vec<String>,
     /// Dépôts ou organisations suivis même sans runner local (pour voir le GEEKOM, par exemple).
     pub watched_scopes: Vec<Scope>,
     pub runners: Vec<LocalRunner>,
@@ -63,6 +67,8 @@ impl Default for Config {
             refresh_seconds: 30,
             default_labels: vec!["pc".into(), "docker".into()],
             wsl_name_prefix: "pc-wsl".into(),
+            win_name_prefix: "pc-win".into(),
+            win_default_labels: vec!["pc".into(), "windows".into()],
             watched_scopes: vec![],
             runners: vec![],
         }

@@ -93,7 +93,11 @@ pub async fn download_verified(
     expected_sha256: &str,
     dest: &Path,
 ) -> Result<PathBuf> {
-    if !url.starts_with("https://github.com/actions/runner/releases/download/") {
+    const ALLOWED: [&str; 2] = [
+        "https://github.com/actions/runner/releases/download/",
+        "https://static.rust-lang.org/rustup/dist/",
+    ];
+    if !ALLOWED.iter().any(|p| url.starts_with(p)) {
         return Err(Error::Invalid(
             "adresse de téléchargement inattendue".into(),
         ));

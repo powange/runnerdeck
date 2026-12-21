@@ -266,6 +266,11 @@ impl GitHub {
 
     /// Client HTTP sans en-tête d'autorisation, pour télécharger les paquets publics.
     pub fn download_client(&self) -> reqwest::Client {
+        Self::plain_client()
+    }
+
+    /// Client HTTP sans jeton, pour les téléchargements publics.
+    pub fn plain_client() -> reqwest::Client {
         reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .build()

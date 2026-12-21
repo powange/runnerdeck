@@ -1,14 +1,17 @@
-//! Opérations de bout en bout : ajouter et supprimer des runners WSL, avec suivi de progression.
+//! Opérations de bout en bout : ajouter et supprimer des runners (WSL et Windows), avec suivi de
+//! progression.
 
 use crate::exec::Exec;
 use crate::github::{GitHub, Scope};
 use crate::inventory::{LocalRunner, RunnerKind};
 use crate::package::{self, Platform};
 use crate::redact::redact;
+use crate::secrets::SecretStore;
+use crate::winrunner::{self, Elevator, HelperOp, HelperRequest};
 use crate::wsl;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -86,9 +89,15 @@ pub struct Ctx<'a> {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct AddRequest {
+    #[serde(default = "default_kind")]
+    pub kind: RunnerKind,
     pub scope: Scope,
     pub names: Vec<String>,
     pub labels: Vec<String>,
+}
+
+fn default_kind() -> RunnerKind {
+    RunnerKind::Wsl
 }
 
 /// Propose `count` noms libres de la forme `prefix-N`.
@@ -267,6 +276,277 @@ pub async fn remove_wsl_runner(
         "files",
         &format!("{name} : suppression des fichiers"),
         wsl::delete_dir(ctx.exec, &ctx.distro, &runner.dir),
+    )
+    .await
+}
+
+/// Ce qu'il faut pour les runners Windows, en plus du contexte commun.
+pub struct WinCtx<'a> {
+    pub elevator: &'a dyn Elevator,
+    pub secrets: &'a dyn SecretStore,
+}
+
+/// Runner Windows extrait et enregistré, en attente de son service.
+struct Prepared {
+    name: String,
+    dir: PathBuf,
+    service: String,
+}
+
+async fn extract_blocking(archive: PathBuf, dir: PathBuf) -> Result<()> {
+    tokio::task::spawn_blocking(move || winrunner::extract_zip(&archive, &dir))
+        .await
+        .map_err(|e| Error::Invalid(e.to_string()))?
+}
+
+async fn remove_dir_blocking(dir: PathBuf) -> Result<()> {
+    winrunner::check_dir(&dir)?;
+    tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::Io(e)),
+        _ => Ok(()),
+    })
+    .await
+    .map_err(|e| Error::Invalid(e.to_string()))?
+}
+
+/// Désenregistre un runner Windows (sans élévation) ; repli sur l'API si `remove` échoue.
+async fn unregister_windows(ctx: &Ctx<'_>, scope: &Scope, name: &str, dir: &Path) -> Result<()> {
+    let via_config = async {
+        let token = ctx.github.remove_token(scope).await?;
+        winrunner::unconfigure(ctx.exec, dir, &token).await
+    }
+    .await;
+    if via_config.is_ok() {
+        return Ok(());
+    }
+    let list = ctx.github.runners(scope).await?;
+    match list.iter().find(|r| r.name == name) {
+        Some(r) => ctx.github.delete_runner(scope, r.id).await,
+        None => Ok(()),
+    }
+}
+
+/// Ajoute des runners Windows natifs. Tout ce qui demande l'élévation (compte `gh-runner`,
+/// services) est fait en un seul lot, donc une seule demande UAC.
+pub async fn add_windows_runners(
+    ctx: &Ctx<'_>,
+    win: &WinCtx<'_>,
+    req: &AddRequest,
+    progress: ProgressFn<'_>,
+) -> (Vec<LocalRunner>, Option<Error>) {
+    let rep = Reporter(progress);
+    let mut prepared: Vec<Prepared> = Vec::new();
+
+    if let Err(e) = wsl::validate_labels(&req.labels) {
+        return (Vec::new(), Some(e));
+    }
+    let mut dirs = Vec::new();
+    for n in &req.names {
+        match winrunner::runner_dir(&req.scope, n).and_then(|d| {
+            winrunner::check_dir(&d)?;
+            Ok(d)
+        }) {
+            Ok(d) => dirs.push(d),
+            Err(e) => return (Vec::new(), Some(e)),
+        }
+    }
+
+    let setup = rep
+        .run(
+            "prepare",
+            "Préparation (compte de service, archive Windows)",
+            async {
+                let sid = winrunner::current_user_sid(ctx.exec).await?;
+                winrunner::ensure_password(win.secrets)?;
+                let release = ctx.github.latest_runner_release().await?;
+                let asset = package::find_asset(&release, Platform::WinX64)?;
+                let sha = package::expected_sha256(&release, Platform::WinX64)?;
+                let dest = ctx.cache_dir.join(&asset.name);
+                let archive = package::download_verified(
+                    &ctx.github.download_client(),
+                    &asset.browser_download_url,
+                    &sha,
+                    &dest,
+                )
+                .await?;
+                Ok((sid, archive))
+            },
+        )
+        .await;
+    let (user_sid, archive) = match setup {
+        Ok(v) => v,
+        Err(e) => return (Vec::new(), Some(e)),
+    };
+
+    let mut failure = None;
+    for (name, dir) in req.names.iter().zip(dirs) {
+        if dir.exists() {
+            failure = Some(Error::Invalid(format!(
+                "le dossier {} existe déjà",
+                dir.display()
+            )));
+            break;
+        }
+        let result: Result<()> = async {
+            rep.run(
+                &format!("{name}:extract"),
+                &format!("{name} : installation des fichiers"),
+                extract_blocking(archive.clone(), dir.clone()),
+            )
+            .await?;
+            rep.run(
+                &format!("{name}:config"),
+                &format!("{name} : enregistrement auprès de GitHub"),
+                async {
+                    let token = ctx.github.registration_token(&req.scope).await?;
+                    winrunner::configure(
+                        ctx.exec,
+                        &dir,
+                        &req.scope.html_url(),
+                        name,
+                        &req.labels,
+                        &token,
+                    )
+                    .await?;
+                    // PATH et variables des outils partagés, lus par le runner à son démarrage.
+                    crate::wintools::write_runner_env(ctx.exec, &dir).await
+                },
+            )
+            .await
+        }
+        .await;
+        match result {
+            Ok(()) => prepared.push(Prepared {
+                name: name.clone(),
+                service: winrunner::service_name(&req.scope, name),
+                dir,
+            }),
+            Err(e) => {
+                rep.start(&format!("{name}:rollback"), &format!("{name} : annulation"));
+                let _ = unregister_windows(ctx, &req.scope, name, &dir).await;
+                let _ = remove_dir_blocking(dir).await;
+                rep.done(&format!("{name}:rollback"), &format!("{name} : annulation"));
+                failure = Some(e);
+                break;
+            }
+        }
+    }
+
+    if prepared.is_empty() {
+        return (Vec::new(), failure);
+    }
+
+    let mut ops = vec![HelperOp::EnsureAccount];
+    ops.extend(prepared.iter().map(|p| HelperOp::InstallService {
+        service: p.service.clone(),
+        display_name: format!("GitHub Actions Runner ({})", p.name),
+        dir: p.dir.clone(),
+    }));
+    let request = HelperRequest {
+        user_sid: user_sid.clone(),
+        ops,
+    };
+    let services = rep
+        .run(
+            "services",
+            "Installation des services Windows (autorisation administrateur)",
+            async {
+                request.validate()?;
+                win.elevator.run(&request).await
+            },
+        )
+        .await;
+
+    if let Err(e) = services {
+        rep.start("rollback", "Annulation");
+        // Services éventuellement créés avant l'échec : suppression en un second lot élevé.
+        let leftovers: Vec<HelperOp> = prepared
+            .iter()
+            .filter(|p| winrunner::service_exists(&p.service))
+            .map(|p| HelperOp::UninstallService {
+                service: p.service.clone(),
+            })
+            .collect();
+        if !leftovers.is_empty() {
+            let _ = win
+                .elevator
+                .run(&HelperRequest {
+                    user_sid,
+                    ops: leftovers,
+                })
+                .await;
+        }
+        for p in &prepared {
+            let _ = unregister_windows(ctx, &req.scope, &p.name, &p.dir).await;
+            let _ = remove_dir_blocking(p.dir.clone()).await;
+        }
+        rep.done("rollback", "Annulation");
+        return (Vec::new(), Some(e));
+    }
+
+    let added = prepared
+        .into_iter()
+        .map(|p| LocalRunner {
+            name: p.name,
+            kind: RunnerKind::Windows,
+            scope: req.scope.clone(),
+            labels: req.labels.clone(),
+            dir: p.dir.to_string_lossy().into_owned(),
+            service: p.service,
+        })
+        .collect();
+    (added, failure)
+}
+
+/// Supprime un runner Windows : arrêt du service, désenregistrement (sans élévation), puis
+/// suppression du service et du dossier (une demande UAC).
+pub async fn remove_windows_runner(
+    ctx: &Ctx<'_>,
+    win: &WinCtx<'_>,
+    runner: &LocalRunner,
+    progress: ProgressFn<'_>,
+) -> Result<()> {
+    let rep = Reporter(progress);
+    let name = &runner.name;
+    let dir = PathBuf::from(&runner.dir);
+    winrunner::check_dir(&dir)?;
+    winrunner::check_service(&runner.service)?;
+    rep.run("stop", &format!("{name} : arrêt du service"), async {
+        if winrunner::service_exists(&runner.service) {
+            let _ = winrunner::service_ctl(&runner.service, wsl::ServiceAction::Stop);
+            for _ in 0..30 {
+                if !winrunner::services_running(std::slice::from_ref(&runner.service))[0] {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        }
+        Ok(())
+    })
+    .await?;
+    rep.run(
+        "unregister",
+        &format!("{name} : désenregistrement auprès de GitHub"),
+        unregister_windows(ctx, &runner.scope, name, &dir),
+    )
+    .await?;
+    let sid = winrunner::current_user_sid(ctx.exec).await?;
+    let request = HelperRequest {
+        user_sid: sid,
+        ops: vec![
+            HelperOp::UninstallService {
+                service: runner.service.clone(),
+            },
+            HelperOp::DeleteDir { dir },
+        ],
+    };
+    rep.run(
+        "service",
+        &format!("{name} : suppression du service et des fichiers (autorisation administrateur)"),
+        async {
+            request.validate()?;
+            win.elevator.run(&request).await
+        },
     )
     .await
 }

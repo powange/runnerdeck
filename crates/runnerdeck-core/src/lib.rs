@@ -13,6 +13,10 @@ pub mod package;
 pub mod redact;
 pub mod secrets;
 pub mod state;
+#[cfg(windows)]
+pub mod winhelper;
+pub mod winrunner;
+pub mod wintools;
 pub mod wsl;
 
 pub use error::{Error, Result};

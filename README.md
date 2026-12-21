@@ -3,9 +3,9 @@
 Gestionnaire de runners GitHub Actions auto-hébergés pour Windows : ajouter, supprimer, démarrer et
 arrêter des runners, sans ligne de commande.
 
-**État : v0.1, runners Linux dans WSL2.** Le runner Windows natif arrive en v0.2.
+**État : v0.2, runners Linux dans WSL2 et runners Windows natifs.**
 
-## Ce que fait la v0.1
+## Ce que fait l'appli
 
 - Connexion par jeton fine-grained, rangé dans le Gestionnaire d'identification Windows.
 - Tableau des runners : nom, type, dépôt, étiquettes, état (occupé, libre, hors ligne, arrêté),
@@ -13,6 +13,8 @@ arrêter des runners, sans ligne de commande.
 - Assistant d'ajout de runners Linux WSL : dépôt ou organisation, vérification des prérequis,
   nombre, noms, étiquettes. L'appli télécharge `actions/runner`, vérifie son SHA-256, lance
   `config.sh --unattended` et installe le service systemd.
+- Assistant d'ajout de runners Windows natifs (v0.2) : service Windows sous le compte local
+  `gh-runner`, sans droits administrateur. Voir plus bas.
 - Suppression propre : service, désenregistrement GitHub (`config.sh remove`, ou l'API en repli), fichiers.
 - Démarrer et arrêter un runner, ou tous.
 - Journal systemd de chaque runner.
@@ -39,6 +41,26 @@ arrêter des runners, sans ligne de commande.
 L'assistant crée l'utilisateur Linux `runner` et l'ajoute au groupe `docker` si besoin
 (bouton « Préparer la distribution »).
 
+## Runners Windows natifs
+
+- Dossiers : `C:\actions-runners\<dépôt>-<nom>` (chemin court pour les builds).
+- Compte de service : `gh-runner`, local, sans droits administrateur, masqué de l'écran de
+  connexion et privé d'ouverture de session interactive. Son mot de passe est généré par l'appli et
+  rangé dans le Gestionnaire d'identification (`runnerdeck` / `service-account`), jamais affiché.
+- L'enregistrement auprès de GitHub (`Runner.Listener configure`) se fait sans élévation, le jeton
+  passant par une variable d'environnement.
+- Une seule demande UAC par ajout ou suppression : l'appli se relance elle-même en auxiliaire
+  administrateur pour créer le compte, créer ou supprimer les services, et autoriser ton compte à
+  démarrer et arrêter ces services sans UAC.
+- Outils pour les jobs, installables depuis l'assistant (une demande UAC) :
+  - Node.js LTS pour toute la machine (winget) ;
+  - Rust (rustup, profil minimal) dans `C:\actions-runners\_outils`, accessible à `gh-runner` ;
+  - outils de compilation C++ de Visual Studio 2022 (winget), nécessaires à Rust sous Windows.
+
+  Les services ne voient les variables d'environnement de la machine qu'après un redémarrage de
+  Windows ; l'appli écrit donc `PATH` dans le fichier `.path` de chaque runner et `RUSTUP_HOME`,
+  `CARGO_HOME` dans son `.env`, puis redémarre les runners Windows.
+
 ## Sécurité
 
 - Aucun jeton n'est affiché, écrit sur le disque en clair ou passé en ligne de commande :
@@ -58,6 +80,8 @@ L'assistant crée l'utilisateur Linux `runner` et l'ajoute au groupe `docker` si
 | Cache des archives | `%LOCALAPPDATA%\fr.powange.runnerdeck\cache` |
 | Journal de l'appli | `%LOCALAPPDATA%\fr.powange.runnerdeck\logs` |
 | Runners WSL | `/opt/actions-runners/<nom>`, utilisateur `runner` |
+| Runners Windows | `C:\actions-runners\<dépôt>-<nom>`, compte `gh-runner` |
+| Mot de passe de `gh-runner` | Gestionnaire d'identification, `runnerdeck` / `service-account` |
 
 ## Développement
 
@@ -92,7 +116,6 @@ construit l'installateur signé, crée le tag et publie la release avec `latest.
 
 ## Suite prévue
 
-- v0.2 : runner Windows natif sous compte `gh-runner` sans droits admin, auxiliaire UAC.
 - v0.3 : job en cours (workflow, job, durée), aperçu au clic sur l'icône, notification d'échec.
 - v0.4 : démarrage avec Windows, mise à jour de `actions/runner`.
 - v1.0 : mode jeu, limites de ressources WSL.

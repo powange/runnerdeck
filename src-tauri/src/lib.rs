@@ -1,5 +1,6 @@
 mod commands;
 mod docker_guard;
+mod elevate;
 mod keepalive;
 mod state;
 mod tray;
@@ -37,6 +38,11 @@ fn init_logging(dir: &std::path::Path) {
         )
         .with_writer(Mutex::new(RedactingWriter::new(file)))
         .try_init();
+}
+
+/// Point d'entrée de l'auxiliaire élevé (`--helper <fichier>`).
+pub fn helper_main(path: &std::path::Path) -> i32 {
+    elevate::helper_main(path)
 }
 
 pub fn run() {
@@ -96,6 +102,8 @@ pub fn run() {
             commands::runner_service,
             commands::runners_service_all,
             commands::runner_logs,
+            commands::windows_prereqs,
+            commands::windows_setup,
             docker_guard::docker_guard_status,
         ])
         .run(tauri::generate_context!())

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { StepperItem } from '@nuxt/ui'
-import type { Prereqs, RepoInfo, Scope, Settings } from '~/types'
+import type { Prereqs, RepoInfo, RunnerKind, Scope, Settings, Tool, WinPrereqs } from '~/types'
 
 const { call } = useBackend()
 const progress = useProgress()
@@ -27,11 +27,13 @@ const scope = computed<Scope | null>(() => {
 })
 
 // Étape 2 : type et prérequis
+const kind = useState<RunnerKind>('wizard-kind', () => 'wsl')
 const settings = ref<Settings | null>(null)
 const prereqs = ref<Prereqs | null>(null)
 const checking = ref(false)
 const desktop = computed(() => settings.value?.docker_mode === 'desktop')
 const ready = computed(() => {
+  if (kind.value === 'windows') return !!winPrereqs.value?.supported
   const p = prereqs.value
   if (!p) return false
   const docker = desktop.value ? p.docker_usable : p.docker_installed && p.docker && p.runner_in_docker_group
@@ -54,7 +56,44 @@ const checks = computed(() => {
       ]
 })
 
+// Runners Windows : compte de service et outils des jobs
+const winPrereqs = ref<WinPrereqs | null>(null)
+const winBusy = ref(false)
+const toolsWanted = ref<Tool[]>([])
+const toolItems: { value: Tool, label: string, description: string }[] = [
+  { value: 'node', label: 'Node.js LTS', description: 'Installé pour tous les comptes (winget).' },
+  { value: 'rust', label: 'Rust (rustup, chaîne stable)', description: 'Dossier partagé C:\\actions-runners\\_outils, utilisable par gh-runner.' },
+  { value: 'build_tools', label: 'Outils de compilation C++ de Visual Studio', description: 'Nécessaires à Rust sous Windows. Environ 2 à 3 Go, 10 à 20 minutes.' },
+]
+const missingTools = computed(() => toolItems.filter(t => winPrereqs.value && !winPrereqs.value.tools[t.value]))
+async function checkWin() {
+  checking.value = true
+  try {
+    winPrereqs.value = await call<WinPrereqs>('windows_prereqs')
+    toolsWanted.value = toolsWanted.value.filter(t => missingTools.value.some(m => m.value === t))
+  }
+  finally { checking.value = false }
+}
+async function setupWin(account: boolean) {
+  winBusy.value = true
+  try {
+    winPrereqs.value = await call<WinPrereqs>('windows_setup', { account, tools: account ? [] : toolsWanted.value })
+    if (!account) toolsWanted.value = []
+  }
+  finally { winBusy.value = false }
+}
+function defaultLabels(): string[] {
+  if (!settings.value) return []
+  return [...(kind.value === 'windows' ? settings.value.win_default_labels : settings.value.default_labels)]
+}
+watch(kind, async (k) => {
+  labels.value = defaultLabels()
+  if (k === 'windows') await checkWin()
+  else await checkPrereqs()
+})
+
 async function checkPrereqs() {
+  if (kind.value === 'windows') return checkWin()
   if (!settings.value?.wsl_distro) return
   checking.value = true
   try {
@@ -91,7 +130,7 @@ const labels = useState<string[]>('wizard-labels', () => [])
 const labelsReady = useState('wizard-labels-ready', () => false)
 async function suggest() {
   if (!scope.value) return
-  names.value = await call<string[]>('suggest_names', { scope: scope.value, count: count.value })
+  names.value = await call<string[]>('suggest_names', { scope: scope.value, count: count.value, kind: kind.value })
 }
 watch(count, () => { if (step.value === 2) suggest() })
 
@@ -104,7 +143,7 @@ async function install() {
   finished.value = null
   await progress.start()
   try {
-    await call('runner_add', { request: { scope: scope.value, names: names.value, labels: labels.value } })
+    await call('runner_add', { request: { kind: kind.value, scope: scope.value, names: names.value, labels: labels.value } })
     finished.value = 'ok'
   }
   catch { finished.value = 'error' }
@@ -117,7 +156,7 @@ async function install() {
 onMounted(async () => {
   settings.value = await call<Settings>('settings_get')
   if (!labelsReady.value) {
-    labels.value = [...settings.value.default_labels]
+    labels.value = defaultLabels()
     labelsReady.value = true
   }
   if (step.value === 1) await checkPrereqs()
@@ -132,7 +171,7 @@ function reset() {
   org.value = ''
   count.value = 1
   names.value = []
-  labels.value = settings.value ? [...settings.value.default_labels] : []
+  labels.value = defaultLabels()
   finished.value = null
   prereqs.value = null
 }
@@ -188,14 +227,68 @@ const canNext = computed(() => {
         <!-- 2. Type -->
         <div v-else-if="step === 1" class="space-y-4">
           <URadioGroup
-            model-value="wsl"
+            v-model="kind"
             :items="[
               { label: 'Linux dans WSL2', description: 'Jobs en conteneurs Docker', value: 'wsl' },
-              { label: 'Windows natif', description: 'Disponible en v0.2', value: 'windows', disabled: true },
+              { label: 'Windows natif', description: 'Service Windows sous le compte gh-runner, sans droits administrateur', value: 'windows' },
             ]"
           />
+          <UCard v-if="kind === 'windows'">
+            <template #header>
+              <div class="flex items-center justify-between">
+                <span>Prérequis Windows</span>
+                <UButton icon="i-lucide-refresh-cw" size="sm" color="neutral" variant="ghost" :loading="checking" @click="checkWin" />
+              </div>
+            </template>
+            <UAlert
+              v-if="winPrereqs && !winPrereqs.supported"
+              color="warning"
+              variant="subtle"
+              title="Runners Windows disponibles sous Windows seulement"
+            />
+            <div v-else-if="winPrereqs" class="space-y-4 text-sm">
+              <div class="flex items-center gap-2">
+                <UIcon :name="winPrereqs.account ? 'i-lucide-circle-check' : 'i-lucide-circle-dashed'" :class="winPrereqs.account ? 'text-success' : 'text-muted'" class="size-4" />
+                <span>Compte de service « gh-runner »</span>
+                <span v-if="!winPrereqs.account" class="text-muted">(créé automatiquement à l'installation)</span>
+              </div>
+              <div>
+                <p class="mb-2 font-medium">Outils pour les jobs</p>
+                <ul class="space-y-2">
+                  <li v-for="t in toolItems" :key="t.value" class="flex items-start gap-2">
+                    <UIcon :name="winPrereqs.tools[t.value] ? 'i-lucide-circle-check' : 'i-lucide-circle-x'" :class="winPrereqs.tools[t.value] ? 'text-success' : 'text-error'" class="mt-0.5 size-4 shrink-0" />
+                    <div>
+                      <div>{{ t.label }}</div>
+                      <div class="text-muted">{{ t.description }}</div>
+                    </div>
+                  </li>
+                </ul>
+              </div>
+              <div v-if="missingTools.length" class="space-y-3">
+                <UCheckboxGroup
+                  v-model="toolsWanted"
+                  legend="À installer (facultatif, une seule autorisation administrateur)"
+                  :items="missingTools.map(t => ({ label: t.label, value: t.value }))"
+                />
+                <UButton
+                  label="Installer la sélection"
+                  icon="i-lucide-download"
+                  :loading="winBusy"
+                  :disabled="!toolsWanted.length"
+                  @click="setupWin(false)"
+                />
+                <p v-if="winBusy" class="text-muted">
+                  Installation en cours. Windows va demander l'autorisation administrateur ; les outils de compilation
+                  C++ peuvent prendre une vingtaine de minutes.
+                </p>
+              </div>
+              <p class="text-muted">
+                L'installation des runners demandera une fois l'autorisation administrateur, pour créer les services.
+              </p>
+            </div>
+          </UCard>
           <UAlert
-            v-if="!settings?.wsl_distro"
+            v-else-if="!settings?.wsl_distro"
             color="warning"
             variant="subtle"
             title="Aucune distribution WSL choisie"
@@ -274,7 +367,7 @@ const canNext = computed(() => {
               <UInput v-for="(_, i) in names" :key="i" v-model="names[i]" class="w-full" />
             </div>
           </UFormField>
-          <UFormField label="Étiquettes" help="Ajoutées automatiquement : self-hosted, Linux, X64.">
+          <UFormField label="Étiquettes" :help="`Ajoutées automatiquement : self-hosted, ${kind === 'windows' ? 'Windows' : 'Linux'}, X64.`">
             <UInputTags v-model="labels" placeholder="Ajouter une étiquette" class="w-full" />
           </UFormField>
         </div>
