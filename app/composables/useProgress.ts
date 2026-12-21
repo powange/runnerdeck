@@ -1,26 +1,27 @@
 import { listen } from '@tauri-apps/api/event'
 import type { Progress } from '~/types'
 
-/** Collecte les événements de progression d'une opération (ajout, suppression). */
-export function useProgress() {
-  const steps = ref<Progress[]>([])
-  let unlisten: (() => void) | null = null
+// État global : l'opération continue côté Rust même si on change de page,
+// donc sa progression ne doit pas vivre dans un composant.
+const steps = ref<Progress[]>([])
+let listening: Promise<unknown> | null = null
 
+function ensureListener() {
+  listening ??= listen<Progress>('operation:progress', ({ payload }) => {
+    const i = steps.value.findIndex(s => s.step === payload.step)
+    if (i >= 0) steps.value[i] = payload
+    else steps.value.push(payload)
+  })
+  return listening
+}
+
+/** Progression des opérations (ajout, suppression), partagée par toute l'appli. */
+export function useProgress() {
   async function start() {
     steps.value = []
-    unlisten?.()
-    unlisten = await listen<Progress>('operation:progress', ({ payload }) => {
-      const i = steps.value.findIndex(s => s.step === payload.step)
-      if (i >= 0) steps.value[i] = payload
-      else steps.value.push(payload)
-    })
+    await ensureListener()
   }
-
-  function stop() {
-    unlisten?.()
-    unlisten = null
-  }
-
-  onBeforeUnmount(stop)
+  // Conservé pour compatibilité : l'écoute reste active pour toute l'appli.
+  function stop() {}
   return { steps, start, stop }
 }

@@ -16,6 +16,7 @@ const runners = ref<RunnerView[]>([])
 const loading = ref(false)
 const connected = ref<boolean | null>(null)
 const lastUpdate = ref<Date | null>(null)
+const installing = useState('wizard-installing', () => false)
 const guard = ref<GuardState>({ docker_ok: null, paused: [] })
 
 async function refresh() {
@@ -162,6 +163,15 @@ const columns: TableColumn<RunnerView>[] = [
         variant="subtle"
         icon="i-lucide-key-round"
         :actions="[{ label: 'Ouvrir les réglages', to: '/reglages' }]"
+        class="mb-4"
+      />
+      <UAlert
+        v-if="installing"
+        title="Installation de runners en cours"
+        color="info"
+        variant="subtle"
+        icon="i-lucide-loader-circle"
+        :actions="[{ label: 'Voir la progression', to: '/ajouter' }]"
         class="mb-4"
       />
       <UAlert

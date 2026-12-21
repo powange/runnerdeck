@@ -5,7 +5,9 @@ import type { Prereqs, RepoInfo, Scope, Settings } from '~/types'
 const { call } = useBackend()
 const progress = useProgress()
 
-const step = ref(0)
+// L'état de l'assistant est global (useState) : il survit à un changement de page,
+// notamment pendant une installation.
+const step = useState('wizard-step', () => 0)
 const items: StepperItem[] = [
   { title: 'Dépôt', icon: 'i-lucide-book-marked' },
   { title: 'Type', icon: 'i-lucide-box' },
@@ -14,11 +16,11 @@ const items: StepperItem[] = [
 ]
 
 // Étape 1 : cible
-const target = ref<'repo' | 'org'>('repo')
+const target = useState<'repo' | 'org'>('wizard-target', () => 'repo')
 const repos = ref<RepoInfo[]>([])
 const reposLoading = ref(true)
-const repo = ref<RepoInfo | undefined>()
-const org = ref('')
+const repo = useState<RepoInfo | undefined>('wizard-repo', () => undefined)
+const org = useState('wizard-org', () => '')
 const scope = computed<Scope | null>(() => {
   if (target.value === 'repo') return repo.value ? { kind: 'repo', owner: repo.value.owner, repo: repo.value.name } : null
   return org.value.trim() ? { kind: 'org', org: org.value.trim() } : null
@@ -83,18 +85,19 @@ async function prepare() {
 }
 
 // Étape 3 : noms et étiquettes
-const count = ref(1)
-const names = ref<string[]>([])
-const labels = ref<string[]>([])
+const count = useState('wizard-count', () => 1)
+const names = useState<string[]>('wizard-names', () => [])
+const labels = useState<string[]>('wizard-labels', () => [])
+const labelsReady = useState('wizard-labels-ready', () => false)
 async function suggest() {
   if (!scope.value) return
   names.value = await call<string[]>('suggest_names', { scope: scope.value, count: count.value })
 }
-watch(count, suggest)
+watch(count, () => { if (step.value === 2) suggest() })
 
 // Étape 4 : installation
-const installing = ref(false)
-const finished = ref<'ok' | 'error' | null>(null)
+const installing = useState('wizard-installing', () => false)
+const finished = useState<'ok' | 'error' | null>('wizard-finished', () => null)
 async function install() {
   if (!scope.value) return
   installing.value = true
@@ -113,10 +116,26 @@ async function install() {
 
 onMounted(async () => {
   settings.value = await call<Settings>('settings_get')
-  labels.value = [...settings.value.default_labels]
+  if (!labelsReady.value) {
+    labels.value = [...settings.value.default_labels]
+    labelsReady.value = true
+  }
+  if (step.value === 1) await checkPrereqs()
   try { repos.value = await call<RepoInfo[]>('repos_list') }
   finally { reposLoading.value = false }
 })
+
+/** Recommence un nouvel ajout une fois le précédent terminé. */
+function reset() {
+  step.value = 0
+  repo.value = undefined
+  org.value = ''
+  count.value = 1
+  names.value = []
+  labels.value = settings.value ? [...settings.value.default_labels] : []
+  finished.value = null
+  prereqs.value = null
+}
 
 async function next() {
   if (step.value === 0) await checkPrereqs()
@@ -265,6 +284,7 @@ const canNext = computed(() => {
           <ProgressList :steps="progress.steps.value" />
           <UAlert v-if="finished === 'ok'" color="success" variant="subtle" title="Runners installés et démarrés" :actions="[{ label: 'Voir les runners', to: '/' }]" />
           <UAlert v-if="finished === 'error'" color="error" variant="subtle" title="L'installation a échoué" description="Ce qui avait été créé pour le runner en échec a été annulé." />
+          <UButton v-if="finished" label="Ajouter d'autres runners" icon="i-lucide-plus" color="neutral" variant="outline" @click="reset" />
         </div>
 
         <div v-if="step < 3" class="flex justify-between">
