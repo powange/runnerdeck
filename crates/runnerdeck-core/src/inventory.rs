@@ -111,6 +111,32 @@ impl Config {
             .find(|r| &r.scope == scope && r.name == name)
     }
 
+    /// Noms déjà pris sur ce PC pour un nouveau runner. Les runners WSL partagent un seul dossier
+    /// racine (`/opt/actions-runners/<nom>`) : leur nom doit être unique tous dépôts confondus.
+    pub fn taken_names(&self, kind: RunnerKind, scope: &Scope) -> Vec<String> {
+        self.runners
+            .iter()
+            .filter(|r| &r.scope == scope || (kind == RunnerKind::Wsl && r.kind == RunnerKind::Wsl))
+            .map(|r| r.name.clone())
+            .collect()
+    }
+
+    /// Refuse un nom déjà pris ou répété. Sans ce contrôle, l'installation échouerait dans le
+    /// dossier du runner existant et l'annulation effacerait ce dernier.
+    pub fn check_new_names(&self, kind: RunnerKind, scope: &Scope, names: &[String]) -> Result<()> {
+        let taken = self.taken_names(kind, scope);
+        for (i, n) in names.iter().enumerate() {
+            // Sans tenir compte de la casse : c'est la règle des dossiers Windows et de GitHub.
+            let same = |o: &String| o.eq_ignore_ascii_case(n);
+            if taken.iter().any(same) || names[..i].iter().any(same) {
+                return Err(Error::Invalid(format!(
+                    "le nom « {n} » est déjà utilisé par un runner de ce PC"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub fn remove(&mut self, scope: &Scope, name: &str) {
         self.runners
             .retain(|r| !(&r.scope == scope && r.name == name));
@@ -163,6 +189,27 @@ mod tests {
         };
         c.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), c);
+    }
+
+    #[test]
+    fn noms_deja_pris() {
+        let c = Config {
+            runners: vec![runner("pc-wsl-1")],
+            ..Config::default()
+        };
+        let same = runner("x").scope;
+        let other = Scope::Org { org: "acme".into() };
+        let check = |kind, scope: &Scope, names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            c.check_new_names(kind, scope, &names).is_ok()
+        };
+        assert!(check(RunnerKind::Wsl, &same, &["pc-wsl-2", "pc-wsl-3"]));
+        assert!(!check(RunnerKind::Wsl, &same, &["pc-wsl-1"]));
+        // Même dossier WSL, même pour un autre dépôt.
+        assert!(!check(RunnerKind::Wsl, &other, &["PC-WSL-1"]));
+        assert!(check(RunnerKind::Windows, &other, &["pc-wsl-1"]));
+        assert!(!check(RunnerKind::Windows, &same, &["pc-wsl-1"]));
+        assert!(!check(RunnerKind::Wsl, &same, &["a", "a"]));
     }
 
     #[test]

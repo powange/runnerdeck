@@ -113,6 +113,14 @@ async function confirmRemove() {
   }
 }
 
+// Duplication
+const duplicateOpen = ref(false)
+const duplicateSource = ref<RunnerView | null>(null)
+function askDuplicate(r: RunnerView) {
+  duplicateSource.value = r
+  duplicateOpen.value = true
+}
+
 function rowActions(r: RunnerView): DropdownMenuItem[][] {
   return [
     [
@@ -120,6 +128,7 @@ function rowActions(r: RunnerView): DropdownMenuItem[][] {
       { label: 'Arrêter', icon: 'i-lucide-square', disabled: r.status === 'stopped', onSelect: () => service(r, 'stop') },
       { label: 'Journal', icon: 'i-lucide-scroll-text', onSelect: () => openLogs(r) },
     ],
+    [{ label: 'Dupliquer…', icon: 'i-lucide-copy-plus', disabled: installing.value, onSelect: () => askDuplicate(r) }],
     [{ label: 'Supprimer…', icon: 'i-lucide-trash-2', color: 'error', onSelect: () => askRemove(r) }],
   ]
 }
@@ -258,6 +267,8 @@ const columns: TableColumn<RunnerView>[] = [
       <pre class="text-xs whitespace-pre-wrap font-mono">{{ logsText }}</pre>
     </template>
   </USlideover>
+
+  <DuplicateRunner v-model:open="duplicateOpen" :source="duplicateSource" :runners="runners" @done="refresh()" />
 
   <UModal v-model:open="removeOpen" :title="`Supprimer ${removeTarget?.name ?? ''} ?`" :dismissible="!removing">
     <template #body>
