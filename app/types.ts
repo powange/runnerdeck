@@ -31,10 +31,19 @@ export interface Prereqs {
   docker: boolean
   runner_user: boolean
   runner_in_docker_group: boolean
+  docker_usable: boolean
+}
+
+export type DockerMode = 'engine' | 'desktop'
+
+export interface GuardState {
+  docker_ok: boolean | null
+  paused: string[]
 }
 
 export interface Settings {
   wsl_distro: string | null
+  docker_mode: DockerMode
   refresh_seconds: number
   default_labels: string[]
   wsl_name_prefix: string

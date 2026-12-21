@@ -80,11 +80,17 @@ pub fn spawn_refresh_loop(app: AppHandle) {
         loop {
             let state = app.state::<AppState>();
             let secs = state.config().refresh_seconds.max(5);
+            crate::docker_guard::tick(&state).await;
             if let Ok(views) = collect_runners(&state).await {
                 let (busy, idle) = summary(&views);
+                let paused = !state.docker_guard.lock().unwrap().paused.is_empty();
+                let text = if paused {
+                    "RunnerDeck : en pause, Docker Desktop ne répond pas".to_owned()
+                } else {
+                    format!("RunnerDeck : {busy} occupés / {idle} libres")
+                };
                 if let Some(tray) = app.tray_by_id(TRAY_ID) {
-                    let _ = tray
-                        .set_tooltip(Some(format!("RunnerDeck : {busy} occupés / {idle} libres")));
+                    let _ = tray.set_tooltip(Some(text));
                 }
             }
             crate::keepalive::refresh(&app);

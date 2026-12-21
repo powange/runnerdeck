@@ -1,4 +1,5 @@
 mod commands;
+mod docker_guard;
 mod keepalive;
 mod state;
 mod tray;
@@ -62,6 +63,7 @@ pub fn run() {
                 secrets: platform_store(),
                 exec: SystemExec,
                 keepalive: Mutex::new(None),
+                docker_guard: Mutex::new(Default::default()),
                 op_lock: tokio::sync::Mutex::new(()),
             });
             tray::build(app.handle())?;
@@ -94,6 +96,7 @@ pub fn run() {
             commands::runner_service,
             commands::runners_service_all,
             commands::runner_logs,
+            docker_guard::docker_guard_status,
         ])
         .run(tauri::generate_context!())
         .expect("erreur au lancement de RunnerDeck");

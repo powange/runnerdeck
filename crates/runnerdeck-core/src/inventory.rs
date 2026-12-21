@@ -14,6 +14,17 @@ pub enum RunnerKind {
     Windows,
 }
 
+/// Quel Docker les runners WSL utilisent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DockerMode {
+    /// Docker Engine installé dans la distribution, service systemd.
+    #[default]
+    Engine,
+    /// Docker Desktop sous Windows, avec l'intégration WSL de la distribution.
+    Desktop,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LocalRunner {
     pub name: String,
@@ -31,6 +42,8 @@ pub struct LocalRunner {
 pub struct Config {
     /// Distribution WSL utilisée pour les runners Linux.
     pub wsl_distro: Option<String>,
+    /// Docker utilisé par les runners WSL.
+    pub docker_mode: DockerMode,
     /// Intervalle d'actualisation, en secondes.
     pub refresh_seconds: u64,
     /// Étiquettes proposées par défaut dans l'assistant.
@@ -46,6 +59,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             wsl_distro: None,
+            docker_mode: DockerMode::Engine,
             refresh_seconds: 30,
             default_labels: vec!["pc".into(), "docker".into()],
             wsl_name_prefix: "pc-wsl".into(),

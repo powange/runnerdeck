@@ -2,7 +2,7 @@
 
 use crate::state::AppState;
 use runnerdeck_core::github::{GhRunner, Scope};
-use runnerdeck_core::inventory::{Config, RunnerKind};
+use runnerdeck_core::inventory::{Config, DockerMode, RunnerKind};
 use runnerdeck_core::ops::{self, AddRequest, Ctx, Progress};
 use runnerdeck_core::redact::redact;
 use runnerdeck_core::secrets::GITHUB_TOKEN;
@@ -154,6 +154,7 @@ pub async fn wsl_setup_docker(state: State<'_, AppState>, distro: String) -> R<P
 #[derive(Serialize, Deserialize)]
 pub struct Settings {
     wsl_distro: Option<String>,
+    docker_mode: DockerMode,
     refresh_seconds: u64,
     default_labels: Vec<String>,
     wsl_name_prefix: String,
@@ -164,6 +165,7 @@ impl From<&Config> for Settings {
     fn from(c: &Config) -> Self {
         Self {
             wsl_distro: c.wsl_distro.clone(),
+            docker_mode: c.docker_mode,
             refresh_seconds: c.refresh_seconds,
             default_labels: c.default_labels.clone(),
             wsl_name_prefix: c.wsl_name_prefix.clone(),
@@ -182,6 +184,7 @@ pub fn settings_set(app: AppHandle, state: State<'_, AppState>, settings: Settin
     wsl::validate_labels(&settings.default_labels)?;
     let cfg = state.update_config(|c| {
         c.wsl_distro = settings.wsl_distro.filter(|d| !d.trim().is_empty());
+        c.docker_mode = settings.docker_mode;
         c.refresh_seconds = settings.refresh_seconds.clamp(5, 600);
         c.default_labels = settings.default_labels;
         c.wsl_name_prefix = settings.wsl_name_prefix;

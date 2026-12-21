@@ -28,7 +28,29 @@ const scope = computed<Scope | null>(() => {
 const settings = ref<Settings | null>(null)
 const prereqs = ref<Prereqs | null>(null)
 const checking = ref(false)
-const ready = computed(() => !!prereqs.value && Object.values(prereqs.value).every(Boolean))
+const desktop = computed(() => settings.value?.docker_mode === 'desktop')
+const ready = computed(() => {
+  const p = prereqs.value
+  if (!p) return false
+  const docker = desktop.value ? p.docker_usable : p.docker_installed && p.docker && p.runner_in_docker_group
+  return p.systemd && p.runner_user && docker
+})
+const checks = computed(() => {
+  const p = prereqs.value
+  if (!p) return []
+  const common = [
+    { ok: p.systemd, label: 'systemd actif' },
+    { ok: p.runner_user, label: 'Utilisateur « runner »' },
+  ]
+  return desktop.value
+    ? [...common, { ok: p.docker_usable, label: 'Docker Desktop joignable par « runner »' }]
+    : [
+        ...common,
+        { ok: p.docker_installed, label: 'Docker Engine installé' },
+        { ok: p.docker, label: 'Docker Engine démarré' },
+        { ok: p.runner_in_docker_group, label: '« runner » dans le groupe docker' },
+      ]
+})
 
 async function checkPrereqs() {
   if (!settings.value?.wsl_distro) return
@@ -163,13 +185,7 @@ const canNext = computed(() => {
               </div>
             </template>
             <ul v-if="prereqs" class="space-y-2 text-sm">
-              <li v-for="item in [
-                { ok: prereqs.systemd, label: 'systemd actif' },
-                { ok: prereqs.docker_installed, label: 'Docker Engine installé' },
-                { ok: prereqs.docker, label: 'Docker Engine démarré' },
-                { ok: prereqs.runner_user, label: 'Utilisateur « runner »' },
-                { ok: prereqs.runner_in_docker_group, label: '« runner » dans le groupe docker' },
-              ]" :key="item.label" class="flex items-center gap-2">
+              <li v-for="item in checks" :key="item.label" class="flex items-center gap-2">
                 <UIcon :name="item.ok ? 'i-lucide-circle-check' : 'i-lucide-circle-x'" :class="item.ok ? 'text-success' : 'text-error'" class="size-4" />
                 {{ item.label }}
               </li>
@@ -178,7 +194,12 @@ const canNext = computed(() => {
               Active systemd : ajoute <code>[boot]</code> puis <code>systemd=true</code> dans <code>/etc/wsl.conf</code>,
               puis lance <code>wsl --shutdown</code> dans PowerShell.
             </p>
-            <div v-if="prereqs && prereqs.systemd && (!prereqs.docker_installed || !prereqs.docker)" class="mt-3 space-y-2">
+            <p v-if="prereqs && prereqs.systemd && desktop && !prereqs.docker_usable" class="mt-3 text-sm text-muted">
+              Lance Docker Desktop et active l'intégration WSL pour {{ settings.wsl_distro }}
+              (Settings, Resources, WSL integration), puis actualise. Si « runner » n'existe pas encore,
+              prépare d'abord la distribution.
+            </p>
+            <div v-if="prereqs && prereqs.systemd && !desktop && (!prereqs.docker_installed || !prereqs.docker)" class="mt-3 space-y-2">
               <p v-if="!prereqs.docker_installed" class="text-sm text-muted">
                 Docker Engine n'est pas installé dans la distribution. L'appli peut l'installer avec le script officiel
                 de Docker (get.docker.com), puis le démarrer et l'activer au démarrage de WSL.
@@ -193,7 +214,7 @@ const canNext = computed(() => {
                 @click="setupDocker"
               />
             </div>
-            <template v-if="prereqs && prereqs.systemd && (!prereqs.runner_user || !prereqs.runner_in_docker_group)" #footer>
+            <template v-if="prereqs && prereqs.systemd && (!prereqs.runner_user || (!prereqs.runner_in_docker_group && (desktop || prereqs.docker_installed)))" #footer>
               <UButton label="Préparer la distribution" icon="i-lucide-wand-sparkles" :loading="checking" @click="prepare" />
             </template>
           </UCard>

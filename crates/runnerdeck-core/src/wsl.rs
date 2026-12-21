@@ -5,6 +5,7 @@
 //! interpolées dans le script. Les jetons passent uniquement par l'entrée standard.
 
 use crate::exec::{run_checked, Exec, Output};
+use crate::inventory::DockerMode;
 use crate::{Error, Result};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
@@ -138,15 +139,20 @@ pub struct Prereqs {
     pub runner_user: bool,
     /// `runner` est membre du groupe docker.
     pub runner_in_docker_group: bool,
+    /// `docker info` répond pour l'utilisateur `runner` (Docker Engine ou Docker Desktop).
+    pub docker_usable: bool,
 }
 
 impl Prereqs {
-    pub fn ready(&self) -> bool {
-        self.systemd
-            && self.docker_installed
-            && self.docker
-            && self.runner_user
-            && self.runner_in_docker_group
+    /// Prérequis remplis pour le Docker choisi dans les réglages.
+    pub fn ready(&self, mode: DockerMode) -> bool {
+        let docker = match mode {
+            DockerMode::Engine => {
+                self.docker_installed && self.docker && self.runner_in_docker_group
+            }
+            DockerMode::Desktop => self.docker_usable,
+        };
+        self.systemd && self.runner_user && docker
     }
 }
 
@@ -157,6 +163,7 @@ echo "dockerbin=$(b command -v dockerd)"
 echo "docker=$(b systemctl is-active --quiet docker)"
 echo "user=$(b id -u runner)"
 echo "group=$(b sh -c 'id -nG runner | tr " " "\n" | grep -qx docker')"
+echo "usable=$(b runuser -u runner -- timeout 10 docker info)"
 "#;
 
 pub async fn prereqs(exec: &dyn Exec, distro: &str) -> Result<Prereqs> {
@@ -173,6 +180,7 @@ pub async fn prereqs(exec: &dyn Exec, distro: &str) -> Result<Prereqs> {
             "docker" => p.docker = v,
             "user" => p.runner_user = v,
             "group" => p.runner_in_docker_group = v,
+            "usable" => p.docker_usable = v,
             _ => {}
         }
     }
@@ -201,6 +209,19 @@ pub async fn prepare(exec: &dyn Exec, distro: &str) -> Result<()> {
     )
     .await?;
     Ok(())
+}
+
+/// `docker info` répond-il pour l'utilisateur `runner` ? Sert au garde-fou Docker Desktop.
+/// Un WSL qui ne répond pas compte comme « non ».
+pub async fn docker_usable(exec: &dyn Exec, distro: &str) -> bool {
+    let a = args(
+        distro,
+        "root",
+        None,
+        r#"runuser -u runner -- timeout 10 docker info >/dev/null 2>&1"#,
+        &[],
+    );
+    matches!(exec.run(WSL, &a, None).await, Ok(o) if o.success())
 }
 
 const DOCKER_SCRIPT: &str = r#"
@@ -514,10 +535,19 @@ mod tests {
 
     #[tokio::test]
     async fn lecture_des_prerequis() {
-        let m =
-            MockExec::new(|_| MockExec::ok("systemd=1\ndockerbin=1\ndocker=1\nuser=0\ngroup=0\n"));
+        let m = MockExec::new(|_| {
+            MockExec::ok("systemd=1\ndockerbin=1\ndocker=1\nuser=0\ngroup=0\nusable=1\n")
+        });
         let p = prereqs(&m, "Ubuntu").await.unwrap();
-        assert!(p.systemd && p.docker_installed && p.docker && !p.runner_user && !p.ready());
+        assert!(p.systemd && p.docker_installed && p.docker && p.docker_usable && !p.runner_user);
+        assert!(!p.ready(DockerMode::Engine) && !p.ready(DockerMode::Desktop));
+        let desktop = Prereqs {
+            systemd: true,
+            runner_user: true,
+            docker_usable: true,
+            ..Prereqs::default()
+        };
+        assert!(desktop.ready(DockerMode::Desktop) && !desktop.ready(DockerMode::Engine));
     }
 
     #[tokio::test]

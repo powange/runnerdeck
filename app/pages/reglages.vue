@@ -102,6 +102,21 @@ async function saveSettings() {
             <UFormField label="Distribution WSL">
               <USelect :model-value="settings.wsl_distro ?? undefined" @update:model-value="(v: string) => { if (settings) settings.wsl_distro = v }" :items="distros" placeholder="Choisir une distribution" class="w-64" />
             </UFormField>
+            <UFormField
+              label="Docker utilisé par les runners"
+              :help="settings.docker_mode === 'desktop'
+                ? 'Docker Desktop doit tourner, avec l\'intégration WSL activée pour la distribution. S\'il ne répond pas, les runners sont mis en pause puis relancés quand il revient.'
+                : 'Docker Engine tourne dans la distribution comme service systemd, sans dépendre d\'une appli Windows.'"
+            >
+              <USelect
+                v-model="settings.docker_mode"
+                :items="[
+                  { label: 'Docker Engine dans la distribution', value: 'engine' },
+                  { label: 'Docker Desktop (intégration WSL)', value: 'desktop' },
+                ]"
+                class="w-80"
+              />
+            </UFormField>
             <UFormField label="Actualisation (secondes)">
               <UInputNumber v-model="settings.refresh_seconds" :min="5" :max="600" />
             </UFormField>

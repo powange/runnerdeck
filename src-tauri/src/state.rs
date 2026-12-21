@@ -16,6 +16,8 @@ pub struct AppState {
     pub exec: SystemExec,
     /// Processus qui garde WSL en vie tant que des runners WSL existent.
     pub keepalive: Mutex<Option<tokio::process::Child>>,
+    /// Garde-fou Docker Desktop : état de Docker et services arrêtés faute de Docker.
+    pub docker_guard: Mutex<crate::docker_guard::GuardState>,
     /// Une seule opération d'ajout ou de suppression à la fois.
     pub op_lock: tokio::sync::Mutex<()>,
 }

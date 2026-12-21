@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { h, resolveComponent } from 'vue'
 import type { TableColumn, DropdownMenuItem } from '@nuxt/ui'
-import type { RunnerView, Settings } from '~/types'
+import type { GuardState, RunnerView, Settings } from '~/types'
 import { KIND_LABEL, STATUS_COLOR, STATUS_LABEL } from '~/types'
 
 const UBadge = resolveComponent('UBadge')
@@ -16,11 +16,13 @@ const runners = ref<RunnerView[]>([])
 const loading = ref(false)
 const connected = ref<boolean | null>(null)
 const lastUpdate = ref<Date | null>(null)
+const guard = ref<GuardState>({ docker_ok: null, paused: [] })
 
 async function refresh() {
   loading.value = true
   try {
     runners.value = await call<RunnerView[]>('runners_list', undefined, { silent: true })
+    guard.value = await call<GuardState>('docker_guard_status', undefined, { silent: true })
     lastUpdate.value = new Date()
   }
   catch { /* l'état reste affiché ; l'erreur est dans le journal */ }
@@ -160,6 +162,17 @@ const columns: TableColumn<RunnerView>[] = [
         variant="subtle"
         icon="i-lucide-key-round"
         :actions="[{ label: 'Ouvrir les réglages', to: '/reglages' }]"
+        class="mb-4"
+      />
+      <UAlert
+        v-if="guard.docker_ok === false"
+        title="Docker Desktop ne répond pas"
+        :description="guard.paused.length
+          ? `${guard.paused.length} runner(s) mis en pause pour ne pas accepter de jobs voués à l'échec. Ils redémarreront dès que Docker Desktop répondra.`
+          : 'Lance Docker Desktop : sans lui, les jobs en conteneurs échouent.'"
+        color="error"
+        variant="subtle"
+        icon="i-lucide-container"
         class="mb-4"
       />
       <UTable :data="runners" :columns="columns" :loading="loading && !runners.length" empty="Aucun runner. Ajoute-en un pour commencer." />

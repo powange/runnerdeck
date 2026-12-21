@@ -28,7 +28,11 @@ arrêter des runners, sans ligne de commande.
   systemd=true
   ```
   puis `wsl --shutdown`.
-- Docker Engine installé dans la distribution.
+- Docker, au choix dans les réglages :
+  - **Docker Engine** dans la distribution (l'assistant peut l'installer ou le démarrer) ;
+  - **Docker Desktop** avec l'intégration WSL de la distribution. RunnerDeck vérifie alors
+    `docker info` à chaque actualisation : si Docker Desktop ne répond pas, il met les runners
+    en pause pour qu'ils ne prennent pas de jobs voués à l'échec, et les relance quand Docker revient.
 - Un jeton fine-grained sur tes dépôts avec **Administration : lecture et écriture** et
   **Actions : lecture**.
 
