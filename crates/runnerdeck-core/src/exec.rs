@@ -60,11 +60,29 @@ pub trait Exec: Send + Sync {
 }
 
 /// Exécution réelle, sans fenêtre de console sous Windows.
-pub struct SystemExec;
+///
+/// Les appels à `wsl.exe` sont faits un par un : plusieurs sessions WSL ouvertes en même temps
+/// (actualisation, garde-fou Docker, assistant) chargent le service WSL, qui finit par répondre
+/// `Wsl/Service/WSAETIMEDOUT` sur certaines versions.
+#[derive(Default)]
+pub struct SystemExec {
+    wsl_lock: tokio::sync::Mutex<()>,
+}
+
+impl SystemExec {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
 
 #[async_trait]
 impl Exec for SystemExec {
     async fn run(&self, program: &str, args: &[String], stdin: Option<&[u8]>) -> Result<Output> {
+        let _guard = if program.eq_ignore_ascii_case("wsl.exe") {
+            Some(self.wsl_lock.lock().await)
+        } else {
+            None
+        };
         let mut cmd = tokio::process::Command::new(program);
         cmd.args(args)
             .env("WSL_UTF8", "1")

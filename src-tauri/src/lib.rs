@@ -61,7 +61,7 @@ pub fn run() {
                 cache_dir: data.join("cache"),
                 config: Mutex::new(config),
                 secrets: platform_store(),
-                exec: SystemExec,
+                exec: SystemExec::new(),
                 keepalive: Mutex::new(None),
                 docker_guard: Mutex::new(Default::default()),
                 op_lock: tokio::sync::Mutex::new(()),

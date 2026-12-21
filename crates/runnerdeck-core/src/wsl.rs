@@ -266,7 +266,10 @@ src="$(wslpath -u "$1")"
 mkdir -p "$2"
 tar xzf "$src" -C "$2"
 chown -R runner:runner "$2"
-"$2/bin/installdependencies.sh" >/dev/null 2>&1 || echo "installdependencies.sh a échoué ; dépendances à vérifier" >&2
+# Dépendances .NET du runner (libicu…) : installées seulement si elles manquent, car apt est long.
+if ldd "$2/bin/Runner.Listener" 2>/dev/null | grep -q "not found" || ! ldconfig -p | grep -q libicu; then
+  "$2/bin/installdependencies.sh" >/dev/null 2>&1 || echo "installdependencies.sh a échoué ; dépendances à vérifier" >&2
+fi
 "#;
 
 /// Décompresse l'archive (chemin Windows) dans le dossier du runner.

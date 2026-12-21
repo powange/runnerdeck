@@ -80,6 +80,11 @@ pub fn spawn_refresh_loop(app: AppHandle) {
         loop {
             let state = app.state::<AppState>();
             let secs = state.config().refresh_seconds.max(5);
+            // Pendant un ajout ou une suppression, on laisse WSL à l'opération en cours.
+            if state.op_lock.try_lock().is_err() {
+                tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+                continue;
+            }
             crate::docker_guard::tick(&state).await;
             if let Ok(views) = collect_runners(&state).await {
                 let (busy, idle) = summary(&views);
