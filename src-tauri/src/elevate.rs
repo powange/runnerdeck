@@ -9,6 +9,25 @@ use std::path::{Path, PathBuf};
 
 pub struct UacElevator {
     pub work_dir: PathBuf,
+    /// Fenêtre principale : la demande UAC s'affiche au premier plan, rattachée à elle.
+    pub parent: Option<isize>,
+}
+
+/// Poignée de la fenêtre principale (Windows seulement).
+pub fn main_hwnd(app: &tauri::AppHandle) -> Option<isize> {
+    #[cfg(windows)]
+    {
+        use tauri::Manager;
+        let w = app.get_webview_window("main")?;
+        let _ = w.show();
+        let _ = w.set_focus();
+        w.hwnd().ok().map(|h| h.0 as isize)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        None
+    }
 }
 
 #[async_trait::async_trait]
@@ -25,7 +44,8 @@ impl Elevator for UacElevator {
         std::fs::write(&req_path, serde_json::to_vec(request).map_err(json_err)?)?;
         let launched = {
             let p = req_path.clone();
-            tokio::task::spawn_blocking(move || launch_and_wait(&p))
+            let parent = self.parent;
+            tokio::task::spawn_blocking(move || launch_and_wait(&p, parent))
                 .await
                 .map_err(|e| Error::Invalid(e.to_string()))?
         };
@@ -93,9 +113,12 @@ fn execute(_: &HelperRequest) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn launch_and_wait(req_path: &Path) -> Result<()> {
+fn launch_and_wait(req_path: &Path, parent: Option<isize>) -> Result<()> {
     use windows::core::{HSTRING, PCWSTR};
-    use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
+    use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HWND};
+    use windows::Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
     use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
     use windows::Win32::UI::Shell::{
         ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
@@ -112,12 +135,20 @@ fn launch_and_wait(req_path: &Path) -> Result<()> {
         lpFile: PCWSTR(exe.as_ptr()),
         lpParameters: PCWSTR(params.as_ptr()),
         nShow: SW_HIDE.0,
+        hwnd: HWND(parent.unwrap_or_default() as *mut core::ffi::c_void),
         ..Default::default()
     };
-    if let Err(e) = unsafe { ShellExecuteExW(&mut info) } {
+    // ShellExecuteEx demande COM initialisé sur le fil appelant (fil de travail de tokio ici).
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    let launched = unsafe { ShellExecuteExW(&mut info) };
+    if com.is_ok() {
+        unsafe { CoUninitialize() };
+    }
+    if let Err(e) = launched {
+        tracing::warn!("ShellExecuteEx runas : {e}");
         if e.code() == ERROR_CANCELLED.to_hresult() {
             return Err(Error::Helper(
-                "autorisation administrateur refusée : rien n'a été modifié".into(),
+                "autorisation administrateur refusée ou fenêtre Windows fermée sans réponse : rien n'a été modifié".into(),
             ));
         }
         return Err(Error::Helper(format!(
@@ -137,7 +168,7 @@ fn launch_and_wait(req_path: &Path) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-fn launch_and_wait(_: &Path) -> Result<()> {
+fn launch_and_wait(_: &Path, _: Option<isize>) -> Result<()> {
     Err(Error::Helper(
         "runners Windows disponibles sous Windows seulement".into(),
     ))

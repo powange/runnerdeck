@@ -261,7 +261,7 @@ pub async fn runner_add(
     let emit = |p: Progress| {
         let _ = app.emit("operation:progress", p);
     };
-    let elevator = state.elevator();
+    let elevator = state.elevator(&app);
     let (added, err) = match request.kind {
         RunnerKind::Wsl => ops::add_wsl_runners(&ctx, &request, &emit).await,
         RunnerKind::Windows => {
@@ -317,7 +317,7 @@ pub async fn runner_remove(
     match runner.kind {
         RunnerKind::Wsl => ops::remove_wsl_runner(&ctx, &runner, &emit).await?,
         RunnerKind::Windows => {
-            let elevator = state.elevator();
+            let elevator = state.elevator(&app);
             let win = WinCtx {
                 elevator: &elevator,
                 secrets: state.secrets.as_ref(),
@@ -437,6 +437,7 @@ pub async fn windows_prereqs(state: State<'_, AppState>) -> R<WinPrereqs> {
 /// Les runners Windows existants sont ensuite mis à jour (PATH) et redémarrés.
 #[tauri::command]
 pub async fn windows_setup(
+    app: AppHandle,
     state: State<'_, AppState>,
     account: bool,
     tools: Vec<Tool>,
@@ -471,7 +472,7 @@ pub async fn windows_setup(
             ops,
         };
         use runnerdeck_core::winrunner::Elevator;
-        state.elevator().run(&request).await?;
+        state.elevator(&app).run(&request).await?;
     }
     if !tools.is_empty() {
         let cfg = state.config();

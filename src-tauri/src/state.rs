@@ -40,9 +40,10 @@ impl AppState {
     }
 
     /// Lanceur de l'auxiliaire administrateur (UAC).
-    pub fn elevator(&self) -> crate::elevate::UacElevator {
+    pub fn elevator(&self, app: &tauri::AppHandle) -> crate::elevate::UacElevator {
         crate::elevate::UacElevator {
             work_dir: self.cache_dir.join("auxiliaire"),
+            parent: crate::elevate::main_hwnd(app),
         }
     }
 
