@@ -125,7 +125,15 @@ pub async fn refresh_now(app: &AppHandle) -> runnerdeck_core::Result<RunnersUpda
 
 /// Un tour de la boucle de fond : runners, garde-fou Docker (qui épargne les runners occupés),
 /// jeton, puis publication.
-async fn tick(app: &AppHandle) {
+/// Un runner local occupé dont le job n'a pas encore été trouvé.
+fn job_pending(runners: &[RunnerView]) -> bool {
+    runners
+        .iter()
+        .any(|v| v.local && v.status == Status::Busy && v.job.is_none())
+}
+
+/// Renvoie vrai si un runner local est occupé sans job connu : la boucle repasse alors plus tôt.
+async fn tick(app: &AppHandle) -> bool {
     let state = app.state::<AppState>();
     if let Ok(gh) = state.github() {
         check_token(&state, &gh).await;
@@ -134,7 +142,7 @@ async fn tick(app: &AppHandle) {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!("actualisation impossible : {}", redact(&e.to_string()));
-            return;
+            return false;
         }
     };
     let cfg = state.config();
@@ -153,7 +161,9 @@ async fn tick(app: &AppHandle) {
     } else {
         runners
     };
+    let pending = job_pending(&runners);
     publish(app, &build(&state, runners));
+    pending
 }
 
 /// Nettoyage hebdomadaire (Docker et anciens journaux), sans arrêter les runners.
@@ -179,17 +189,27 @@ async fn weekly_cleanup(app: &AppHandle) {
 }
 
 /// Boucle de fond, à l'intervalle des réglages.
+/// Intervalle court quand un job vient de démarrer et que GitHub ne l'a pas encore listé.
+const QUICK_SECS: u64 = 5;
+/// Nombre maximal de tours rapprochés de suite, pour ne pas épuiser le quota de l'API.
+const QUICK_MAX: u32 = 6;
+
 pub fn spawn_loop(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
+        let mut quick = 0u32;
         loop {
             let state = app.state::<AppState>();
-            let secs = state.config().refresh_seconds.max(5);
+            let mut secs = state.config().refresh_seconds.max(5);
             // Pendant un ajout, une suppression ou un nettoyage, on laisse WSL à l'opération.
             let free = state.op_lock.try_lock().is_ok();
             if free {
-                tick(&app).await;
+                let pending = tick(&app).await;
                 crate::keepalive::refresh(&app);
                 weekly_cleanup(&app).await;
+                quick = if pending { quick + 1 } else { 0 };
+                if pending && quick <= QUICK_MAX {
+                    secs = secs.min(QUICK_SECS);
+                }
             }
             tokio::time::sleep(Duration::from_secs(secs)).await;
         }

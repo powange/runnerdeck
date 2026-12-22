@@ -196,7 +196,7 @@ async fn running_jobs(
             match gh.running_jobs(&owner, &repo).await {
                 Ok(jobs) => found.extend(jobs),
                 Err(e) => {
-                    tracing::debug!(%owner, %repo, "jobs en cours illisibles : {}", redact(&e.to_string()));
+                    tracing::warn!(%owner, %repo, "jobs en cours illisibles : {}", redact(&e.to_string()));
                 }
             }
             let all_found = names

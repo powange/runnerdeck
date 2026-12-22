@@ -107,6 +107,8 @@ struct JobList {
 #[derive(Deserialize)]
 struct RunRef {
     id: u64,
+    #[serde(default)]
+    status: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -261,16 +263,22 @@ impl GitHub {
         Ok((resp.json().await?, expires))
     }
 
-    /// Jobs en cours d'un dépôt (au plus 20 exécutions de workflow en cours examinées).
+    /// Jobs en cours d'un dépôt. On lit les 20 exécutions de workflow les plus récentes sans
+    /// filtre et on garde celles qui ne sont pas terminées : le filtre `status=in_progress` de
+    /// l'API passe par un index qui met parfois plus de 30 s à voir une exécution qui démarre.
     pub async fn running_jobs(&self, owner: &str, repo: &str) -> Result<Vec<Job>> {
-        let path = format!("repos/{owner}/{repo}/actions/runs?status=in_progress&per_page=20");
+        let path = format!("repos/{owner}/{repo}/actions/runs?per_page=20");
         let runs: RunList = self
             .send(self.req(reqwest::Method::GET, &path))
             .await?
             .json()
             .await?;
         let mut jobs = Vec::new();
-        for run in runs.workflow_runs {
+        for run in runs
+            .workflow_runs
+            .into_iter()
+            .filter(|r| r.status.as_deref() != Some("completed"))
+        {
             let path = format!(
                 "repos/{owner}/{repo}/actions/runs/{}/jobs?filter=latest&per_page=100",
                 run.id
