@@ -28,6 +28,31 @@ export interface JobInfo {
   started_at: string | null
 }
 
+/** CPU et mémoire d'un runner de ce PC, en part du PC entier. */
+export interface RunnerUsage {
+  scope_label: string
+  name: string
+  /** Null à la première mesure. */
+  cpu: number | null
+  /** Octets. */
+  memory: number
+  memory_percent: number | null
+  /** Conteneurs Docker comptés dans ces chiffres. */
+  containers: number
+}
+
+/** « 12 % », « < 1 % ». */
+export function formatPercent(value: number): string {
+  return value > 0 && value < 1 ? '< 1 %' : `${Math.round(value)} %`
+}
+
+/** « 850 Mo », « 3,2 Go » (unités de 1024, comme Windows). */
+export function formatBytes(bytes: number): string {
+  const mb = bytes / 1024 ** 2
+  if (mb < 1000) return `${Math.round(mb)} Mo`
+  return `${(mb / 1024).toLocaleString('fr-FR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} Go`
+}
+
 export interface RunnersUpdate {
   runners: RunnerView[]
   guard: GuardState

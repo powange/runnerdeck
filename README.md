@@ -23,6 +23,8 @@ arrêter des runners, sans ligne de commande.
 - Sous chaque runner occupé, une deuxième ligne donne le job en cours (workflow, job, branche) et
   depuis combien de temps il tourne, avec un lien vers GitHub.
   Pour un runner d'organisation, l'appli cherche le job dans les 15 dépôts poussés le plus récemment.
+- CPU et mémoire de chaque runner de ce PC, en part du PC entier (100 % de CPU = tous les cœurs),
+  mesurés toutes les 5 secondes environ quand la fenêtre est ouverte. Voir plus bas.
 - Icône dans la barre des tâches : infobulle « N occupés / M libres », menu rapide.
   Fermer la fenêtre la cache ; les runners tournent de toute façon comme services.
 - Démarrage avec Windows (réglage, activé par défaut) : fenêtre cachée, sans UAC.
@@ -73,6 +75,18 @@ L'assistant crée l'utilisateur Linux `runner` et l'ajoute au groupe `docker` si
   Les services ne voient les variables d'environnement de la machine qu'après un redémarrage de
   Windows ; l'appli écrit donc `PATH` dans le fichier `.path` de chaque runner et `RUSTUP_HOME`,
   `CARGO_HOME` dans son `.env`, puis redémarre les runners Windows.
+
+## CPU et mémoire
+
+- Runners WSL : compteurs du service systemd, plus `docker stats` pour les conteneurs du job. Un
+  conteneur est rattaché au runner par l'étiquette que `actions/runner` lui pose (conteneur du job,
+  services, actions Docker), par le dossier du projet Docker Compose, ou par un montage du dossier
+  du runner.
+- Runners Windows : tous les processus lancés par le service, sans élévation.
+- Non compté : `docker build` (il tourne dans le moteur Docker, commun à tous les runners), un
+  conteneur lancé par une étape sans aucun de ces liens, et les conteneurs lancés par un runner
+  Windows.
+- Les runners des autres machines n'ont pas de chiffres : GitHub ne les donne pas.
 
 ## Sécurité
 

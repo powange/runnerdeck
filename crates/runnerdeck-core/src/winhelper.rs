@@ -36,6 +36,14 @@ pub fn service_running(name: &str) -> Result<bool> {
     Ok(svc.query_status().map_err(svc_err)?.current_state == ServiceState::Running)
 }
 
+/// Numéro du processus du service ; None s'il n'est pas démarré.
+pub fn service_pid(name: &str) -> Result<Option<u32>> {
+    let svc = manager(ServiceManagerAccess::CONNECT)?
+        .open_service(name, ServiceAccess::QUERY_STATUS)
+        .map_err(svc_err)?;
+    Ok(svc.query_status().map_err(svc_err)?.process_id)
+}
+
 pub fn service_ctl(name: &str, action: ServiceAction) -> Result<()> {
     let access = ServiceAccess::QUERY_STATUS | ServiceAccess::START | ServiceAccess::STOP;
     let svc = manager(ServiceManagerAccess::CONNECT)?

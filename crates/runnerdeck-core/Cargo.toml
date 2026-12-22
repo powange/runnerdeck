@@ -33,6 +33,8 @@ windows = { version = "0.62", features = [
   "Win32_Security",
   "Win32_Security_Authentication_Identity",
   "Win32_NetworkManagement_NetManagement",
+  "Win32_System_SystemInformation",
+  "Wdk_System_SystemInformation",
 ] }
 
 [dev-dependencies]
