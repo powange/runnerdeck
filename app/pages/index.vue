@@ -69,7 +69,7 @@ async function refresh(force = true) {
 
 // CPU et mémoire : mesurés à part, toutes les 5 secondes environ (clé : rowId).
 const usage = useState<Record<string, RunnerUsage & { at: number }>>('runners-usage', () => ({}))
-/** Au-delà, la mesure n'arrive plus (WSL muet, fenêtre restée cachée) : on ne montre rien. */
+/** Au-delà, la mesure n'arrive plus (WSL ou serveur muet, fenêtre restée cachée) : on ne montre rien. */
 const USAGE_MAX_AGE_MS = 25_000
 function applyUsage(list: RunnerUsage[]) {
   const at = Date.now()
@@ -77,17 +77,18 @@ function applyUsage(list: RunnerUsage[]) {
 }
 function usageOf(r: RunnerView) {
   const u = usage.value[rowId(r)]
-  return r.local && r.status !== 'stopped' && u && now.value - u.at < USAGE_MAX_AGE_MS ? u : null
+  return r.status !== 'stopped' && u && now.value - u.at < USAGE_MAX_AGE_MS ? u : null
 }
 function usageCell(r: RunnerView, text: (u: RunnerUsage) => string) {
   const u = usageOf(r)
   if (!u) {
-    const title = !r.local ? 'Mesuré seulement pour les runners de ce PC' : undefined
+    const title = !r.local ? 'Pas de mesure reçue. Pour les autres machines, règle le serveur de mesures dans les Réglages.' : undefined
     return h('span', { class: 'text-dimmed', title }, '–')
   }
+  const whole = r.local ? 'Part du PC entier' : 'Part de sa machine entière'
   const title = u.containers
-    ? `Part du PC entier, ${u.containers} conteneur${u.containers > 1 ? 's' : ''} Docker compris`
-    : 'Part du PC entier'
+    ? `${whole}, ${u.containers} conteneur${u.containers > 1 ? 's' : ''} Docker compris`
+    : whole
   return h('span', { class: 'tabular-nums whitespace-nowrap', title }, text(u))
 }
 

@@ -11,7 +11,7 @@ arrêter des runners, sans ligne de commande.
 - Tableau des runners : nom, type, dépôt, étiquettes, état (occupé, libre, hors ligne, arrêté),
   actualisé automatiquement. Les runners des mêmes dépôts installés ailleurs apparaissent en « Distant ».
   Un logo indique le système de chaque runner. GitHub ne distingue pas WSL d'un Linux ordinaire :
-  un runner distant sous WSL s'affiche « Linux ».
+  un runner distant sous WSL s'affiche « Linux », sauf si l'agent de mesure y est installé (voir plus bas).
 - Assistant d'ajout de runners Linux WSL : dépôt ou organisation, vérification des prérequis,
   nombre, noms, étiquettes. L'appli télécharge `actions/runner`, vérifie son SHA-256, lance
   `config.sh --unattended` et installe le service systemd.
@@ -27,6 +27,8 @@ arrêter des runners, sans ligne de commande.
   Pour un runner d'organisation, l'appli cherche le job dans les 15 dépôts poussés le plus récemment.
 - CPU et mémoire de chaque runner de ce PC, en part du PC entier (100 % de CPU = tous les cœurs),
   mesurés toutes les 5 secondes environ quand la fenêtre est ouverte. Voir plus bas.
+- CPU et mémoire des runners des autres machines Linux, grâce à un serveur de mesures et un agent
+  à installer avec Docker : voir [deploy/README.md](deploy/README.md).
 - Icône dans la barre des tâches : infobulle « N occupés / M libres », menu rapide.
   Fermer la fenêtre la cache ; les runners tournent de toute façon comme services.
 - Démarrage avec Windows (réglage, activé par défaut) : fenêtre cachée, sans UAC.
@@ -88,7 +90,8 @@ L'assistant crée l'utilisateur Linux `runner` et l'ajoute au groupe `docker` si
 - Non compté : `docker build` (il tourne dans le moteur Docker, commun à tous les runners), un
   conteneur lancé par une étape sans aucun de ces liens, et les conteneurs lancés par un runner
   Windows.
-- Les runners des autres machines n'ont pas de chiffres : GitHub ne les donne pas.
+- Runners des autres machines : GitHub ne donne pas ces chiffres. Un agent les mesure sur place et
+  les envoie à un serveur que l'appli lit ([deploy/README.md](deploy/README.md)).
 
 ## Sécurité
 
@@ -108,6 +111,7 @@ L'assistant crée l'utilisateur Linux `runner` et l'ajoute au groupe `docker` si
 | Jeton GitHub | Gestionnaire d'identification, `runnerdeck` / `github-token` |
 | Cache des archives | `%LOCALAPPDATA%\fr.powange.runnerdeck\cache` |
 | Journal de l'appli | `%LOCALAPPDATA%\fr.powange.runnerdeck\logs` |
+| Clé du serveur de mesures | Gestionnaire d'identification, `runnerdeck` / `server-key` |
 | Runners WSL | `/opt/actions-runners/<nom>`, utilisateur `runner` |
 | Runners Windows | `C:\actions-runners\<dépôt>-<nom>`, compte `gh-runner` |
 | Mot de passe de `gh-runner` | Gestionnaire d'identification, `runnerdeck` / `service-account` |
@@ -122,6 +126,8 @@ cargo test -p runnerdeck-core
 ```
 
 - `crates/runnerdeck-core` : logique sans Tauri (API GitHub, paquets, WSL, inventaire, masquage), testable sous Linux.
+- `crates/runnerdeck-server` : serveur de mesures et agent, publiés dans l'image
+  `ghcr.io/powange/runnerdeck-server` à chaque release.
 - `src-tauri` : commandes Tauri, icône de barre des tâches, maintien de WSL.
 - `app` : interface Nuxt 4 + Nuxt UI 4 en mode SPA.
 

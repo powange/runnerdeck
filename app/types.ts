@@ -31,7 +31,7 @@ export interface JobInfo {
   started_at: string | null
 }
 
-/** CPU et mémoire d'un runner de ce PC, en part du PC entier. */
+/** CPU et mémoire d'un runner, en part de la machine entière. */
 export interface RunnerUsage {
   scope_label: string
   name: string
@@ -54,6 +54,17 @@ export function formatBytes(bytes: number): string {
   const mb = bytes / 1024 ** 2
   if (mb < 1000) return `${Math.round(mb)} Mo`
   return `${(mb / 1024).toLocaleString('fr-FR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} Go`
+}
+
+/** Serveur qui rassemble les mesures des autres machines (la clé reste côté Rust). */
+export interface ServerSettings {
+  url: string
+  has_key: boolean
+}
+
+export interface ServerState {
+  version: string
+  machines: { machine: string, system: 'linux' | 'wsl', version: string, age_secs: number, runners: RunnerUsage[] }[]
 }
 
 export interface RunnersUpdate {

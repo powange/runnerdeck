@@ -62,6 +62,8 @@ pub struct Config {
     pub weekly_cleanup: bool,
     /// Date du dernier nettoyage (secondes depuis 1970).
     pub last_cleanup: Option<u64>,
+    /// Adresse du serveur qui rassemble les mesures des autres machines.
+    pub server_url: Option<String>,
     pub runners: Vec<LocalRunner>,
 }
 
@@ -79,6 +81,7 @@ impl Default for Config {
             start_with_windows: true,
             weekly_cleanup: false,
             last_cleanup: None,
+            server_url: None,
             runners: vec![],
         }
     }

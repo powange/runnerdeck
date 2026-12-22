@@ -11,6 +11,8 @@ use std::sync::Mutex;
 pub const SERVICE: &str = "runnerdeck";
 /// Clé du jeton GitHub.
 pub const GITHUB_TOKEN: &str = "github-token";
+/// Clé d'accès du serveur de mesures.
+pub const SERVER_KEY: &str = "server-key";
 
 pub trait SecretStore: Send + Sync {
     fn get(&self, key: &str) -> Result<Option<SecretString>>;

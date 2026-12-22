@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { openUrl } from '@tauri-apps/plugin-opener'
-import type { Account, Settings } from '~/types'
+import type { Account, ServerSettings, ServerState, Settings } from '~/types'
 import { tokenWarning } from '~/types'
 
 const { call } = useBackend()
@@ -23,6 +23,7 @@ const settings = ref<Settings | null>(null)
 const distros = ref<string[]>([])
 
 onMounted(async () => {
+  call<ServerSettings>('server_get', undefined, { silent: true }).then(applyServer).catch(() => {})
   settings.value = await call<Settings>('settings_get')
   account.value = await call<Account | null>('auth_status', undefined, { silent: true }).catch(() => null)
   distros.value = await call<string[]>('wsl_distros', undefined, { silent: true }).catch(() => [])
@@ -43,6 +44,51 @@ async function saveToken() {
 async function forget() {
   await call('auth_forget')
   account.value = null
+}
+
+// Serveur de mesures des autres machines
+const SERVER_HELP_URL = 'https://github.com/powange/runnerdeck/blob/main/deploy/README.md'
+const server = ref<ServerSettings>({ url: '', has_key: false })
+const serverUrl = ref('')
+const serverKey = ref('')
+const serverTesting = ref(false)
+const serverResult = ref<{ ok: boolean, title: string, lines: string[] } | null>(null)
+function applyServer(s: ServerSettings) {
+  server.value = s
+  serverUrl.value = s.url
+  serverKey.value = '' // la clé ne reste jamais dans l'interface
+}
+async function testServer() {
+  serverTesting.value = true
+  serverResult.value = null
+  try {
+    const s = await call<ServerState>('server_test', { url: serverUrl.value, key: serverKey.value }, { silent: true })
+    serverResult.value = {
+      ok: true,
+      title: `Le serveur répond (version ${s.version})`,
+      lines: s.machines.length
+        ? s.machines.map((m) => {
+            const seen = m.age_secs > 20 ? `, muette depuis ${m.age_secs < 120 ? `${m.age_secs} s` : `${Math.round(m.age_secs / 60)} min`}` : ''
+            return `${m.machine} : ${m.runners.length ? m.runners.map(r => r.name).join(', ') : 'aucun runner en marche'}${seen}`
+          })
+        : ['Aucune machine ne lui envoie encore de mesures : installe l\'agent sur celles qui ont des runners.'],
+    }
+  }
+  catch (e) {
+    serverResult.value = { ok: false, title: 'Le test a échoué', lines: [e instanceof Error ? e.message : String(e)] }
+  }
+  finally {
+    serverTesting.value = false
+  }
+}
+async function saveServer() {
+  applyServer(await call<ServerSettings>('server_save', { url: serverUrl.value, key: serverKey.value }))
+  toast.add({ title: 'Serveur enregistré', color: 'success' })
+}
+async function forgetServer() {
+  await call('server_forget')
+  applyServer({ url: '', has_key: false })
+  serverResult.value = null
 }
 
 // Nettoyage du disque
@@ -210,6 +256,50 @@ async function saveSettings() {
             />
             <UButton label="Enregistrer" @click="saveSettings" />
           </div>
+        </UCard>
+
+        <UCard>
+          <template #header>
+            Runners des autres machines
+          </template>
+          <form class="space-y-4" @submit.prevent="saveServer">
+            <p class="text-sm text-muted">
+              Un petit serveur, par exemple dans Portainer, rassemble le CPU et la mémoire des runners de
+              tes autres machines Linux.
+              <a
+                :href="SERVER_HELP_URL"
+                class="text-primary hover:underline"
+                @click.prevent="openUrl(SERVER_HELP_URL)"
+              >Voir comment l'installer</a>
+            </p>
+            <UFormField label="Adresse du serveur">
+              <UInput v-model="serverUrl" placeholder="http://192.168.1.20:8787" autocomplete="off" class="w-full" />
+            </UFormField>
+            <UFormField
+              label="Clé d'accès"
+              :help="server.has_key ? 'Une clé est enregistrée. Laisse vide pour la garder.' : 'La valeur de RUNNERDECK_CLE. Elle est rangée dans le Gestionnaire d\'identification Windows.'"
+            >
+              <UInput v-model="serverKey" type="password" autocomplete="off" class="w-full" />
+            </UFormField>
+            <UAlert
+              v-if="serverResult"
+              :title="serverResult.title"
+              :color="serverResult.ok ? 'success' : 'error'"
+              variant="subtle"
+              :icon="serverResult.ok ? 'i-lucide-circle-check' : 'i-lucide-circle-alert'"
+            >
+              <template #description>
+                <p v-for="line in serverResult.lines" :key="line">
+                  {{ line }}
+                </p>
+              </template>
+            </UAlert>
+            <div class="flex gap-2">
+              <UButton type="submit" label="Enregistrer" :disabled="!serverUrl.trim() || !(serverKey || server.has_key)" />
+              <UButton label="Tester" color="neutral" variant="outline" :loading="serverTesting" :disabled="!serverUrl.trim() || !(serverKey || server.has_key)" @click="testServer" />
+              <UButton v-if="server.url" label="Oublier le serveur" color="neutral" variant="ghost" @click="forgetServer" />
+            </div>
+          </form>
         </UCard>
 
         <UCard v-if="settings">

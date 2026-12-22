@@ -1,12 +1,15 @@
-//! CPU et mémoire des runners de ce PC, publiés à l'interface (événement `runners:usage`).
+//! CPU et mémoire des runners, publiés à l'interface (événement `runners:usage`).
 //!
-//! Deux boucles séparées, pour qu'un WSL lent ne retarde pas les chiffres des runners Windows.
+//! Trois boucles séparées, pour qu'une source lente ne retarde pas les autres : WSL, Windows, et le
+//! serveur qui rassemble les mesures des autres machines.
 //! Elles ne mesurent rien quand la fenêtre est cachée ou réduite.
 
+use crate::refresh::{learn_systems, RemoteSystems};
 use crate::state::AppState;
 use runnerdeck_core::inventory::{LocalRunner, RunnerKind};
 use runnerdeck_core::redact::redact;
-use runnerdeck_core::state::Status;
+use runnerdeck_core::relay::{MachineSystem, ServerState, MAX_AGE_SECS};
+use runnerdeck_core::state::{RunnerView, Status, System};
 use runnerdeck_core::usage::{processes, service_pids, Host, RunnerUsage, WinSampler, WslSampler};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -120,8 +123,75 @@ async fn windows_loop(app: AppHandle, host: Host) {
     }
 }
 
+/// Chiffres et système des runners distants affichés. L'adresse GitHub donnée à `config.sh` a pu être
+/// tapée avec une autre casse : on reprend le nom et la cible de la liste GitHub.
+fn remote_usage(server: ServerState, views: &[RunnerView]) -> (Vec<RunnerUsage>, RemoteSystems) {
+    let mut usage = Vec::new();
+    let mut systems = RemoteSystems::new();
+    for m in server.machines {
+        if m.age_secs > MAX_AGE_SECS {
+            continue;
+        }
+        let system = match m.report.system {
+            MachineSystem::Linux => System::Linux,
+            MachineSystem::Wsl => System::Wsl,
+        };
+        for u in m.report.runners {
+            let Some(view) = views.iter().find(|v| {
+                !v.local
+                    && v.name.eq_ignore_ascii_case(&u.name)
+                    && v.scope_label.eq_ignore_ascii_case(&u.scope_label)
+            }) else {
+                continue;
+            };
+            systems.insert((view.scope_label.clone(), view.name.clone()), system);
+            usage.push(RunnerUsage {
+                scope_label: view.scope_label.clone(),
+                name: view.name.clone(),
+                ..u
+            });
+        }
+    }
+    (usage, systems)
+}
+
+async fn remote_loop(app: AppHandle) {
+    let mut failing = false;
+    loop {
+        let state = app.state::<AppState>();
+        let views = state
+            .last_update
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|u| u.runners.clone());
+        let (true, Some(views), Ok(Some(client))) = (window_shown(&app), views, state.relay())
+        else {
+            tokio::time::sleep(TICK).await;
+            continue;
+        };
+        match client.fetch().await {
+            Ok(server) => {
+                failing = false;
+                let (usage, systems) = remote_usage(server, &views);
+                publish(&app, usage);
+                learn_systems(&app, systems);
+            }
+            Err(e) => {
+                // Un seul message par panne : le serveur peut rester éteint longtemps.
+                if !failing {
+                    tracing::warn!("mesures des autres machines : {}", redact(&e.to_string()));
+                }
+                failing = true;
+            }
+        }
+        tokio::time::sleep(EVERY).await;
+    }
+}
+
 pub fn spawn_loops(app: AppHandle) {
     let host = Host::current();
     tauri::async_runtime::spawn(wsl_loop(app.clone(), host));
-    tauri::async_runtime::spawn(windows_loop(app, host));
+    tauri::async_runtime::spawn(windows_loop(app.clone(), host));
+    tauri::async_runtime::spawn(remote_loop(app));
 }

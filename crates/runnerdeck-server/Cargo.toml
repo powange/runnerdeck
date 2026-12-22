@@ -1,0 +1,15 @@
+[package]
+name = "runnerdeck-server"
+description = "Serveur de mesures de RunnerDeck, et agent à installer sur chaque machine Linux."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+runnerdeck-core = { path = "../runnerdeck-core" }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+reqwest = { version = "0.12", default-features = false }
+serde_json.workspace = true
+sha2 = "0.10"
+tokio = { workspace = true, features = ["net", "signal"] }

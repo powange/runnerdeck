@@ -1,0 +1,25 @@
+# Serveur de mesures RunnerDeck : une seule fois, sur la machine toujours allumée.
+# Variables à renseigner dans Portainer (ou dans un fichier .env à côté) :
+#   RUNNERDECK_CLE    clé d'accès, 16 caractères au moins (par exemple : openssl rand -hex 24)
+#   RUNNERDECK_PORT   facultatif, 8787 par défaut
+name: runnerdeck-serveur
+services:
+  serveur:
+    image: ghcr.io/powange/runnerdeck-server:latest
+    pull_policy: always
+    command: serveur
+    restart: unless-stopped
+    ports:
+      - "${RUNNERDECK_PORT:-8787}:8787"
+    environment:
+      RUNNERDECK_CLE: ${RUNNERDECK_CLE:?choisis une clé d'accès}
+    healthcheck:
+      test: ["CMD", "runnerdeck-server", "sante"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+    # Aucun fichier, aucun droit : tout est gardé en mémoire.
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

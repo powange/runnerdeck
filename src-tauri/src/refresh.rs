@@ -7,9 +7,10 @@ use crate::docker_guard::GuardState;
 use crate::state::AppState;
 use runnerdeck_core::github::{days_until, GitHub};
 use runnerdeck_core::inventory::RunnerKind;
-use runnerdeck_core::state::{summary, RunnerView, Status};
+use runnerdeck_core::state::{summary, RunnerView, Status, System};
 use runnerdeck_core::{redact::redact, wsl};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -80,7 +81,37 @@ pub fn set_token_expiration(state: &AppState, expires: Option<String>) {
     t.checked = Some(Instant::now());
 }
 
-fn build(state: &AppState, runners: Vec<RunnerView>) -> RunnersUpdate {
+/// (cible, nom) → système.
+pub type RemoteSystems = HashMap<(String, String), System>;
+
+/// GitHub dit « Linux » même sous WSL : l'agent de la machine, lui, fait la différence.
+fn apply_systems(runners: &mut [RunnerView], systems: &RemoteSystems) {
+    for v in runners.iter_mut().filter(|v| !v.local) {
+        if let Some(s) = systems.get(&(v.scope_label.clone(), v.name.clone())) {
+            v.system = Some(*s);
+        }
+    }
+}
+
+/// Mémorise les systèmes donnés par les agents ; s'il y a du nouveau, l'interface suit aussitôt.
+pub fn learn_systems(app: &AppHandle, systems: RemoteSystems) {
+    let state = app.state::<AppState>();
+    {
+        let mut known = state.remote_systems.lock().unwrap();
+        if systems.iter().all(|(k, s)| known.get(k) == Some(s)) {
+            return;
+        }
+        known.extend(systems.clone());
+    }
+    let update = state.last_update.lock().unwrap().clone();
+    if let Some(mut update) = update {
+        apply_systems(&mut update.runners, &systems);
+        publish(app, &update);
+    }
+}
+
+fn build(state: &AppState, mut runners: Vec<RunnerView>) -> RunnersUpdate {
+    apply_systems(&mut runners, &state.remote_systems.lock().unwrap());
     let (token_expires, token_days_left) = token_view(state);
     RunnersUpdate {
         runners,

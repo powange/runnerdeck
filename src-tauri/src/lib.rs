@@ -81,6 +81,7 @@ pub fn run() {
                 op_lock: tokio::sync::Mutex::new(()),
                 last_update: Mutex::new(None),
                 token: Mutex::new(Default::default()),
+                remote_systems: Mutex::new(Default::default()),
                 org_repos: Mutex::new(Default::default()),
             });
             autostart::sync(app.handle(), start_with_windows);
@@ -113,6 +114,10 @@ pub fn run() {
             commands::wsl_setup_docker,
             commands::settings_get,
             commands::settings_set,
+            commands::server_get,
+            commands::server_test,
+            commands::server_save,
+            commands::server_forget,
             commands::suggest_names,
             commands::runner_add,
             commands::runner_remove,
