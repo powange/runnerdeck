@@ -29,10 +29,40 @@ pub enum ViewKind {
     Remote,
 }
 
+/// Système sur lequel tourne le runner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum System {
+    Windows,
+    Linux,
+    /// Linux dans WSL. GitHub ne fait pas la différence avec un Linux ordinaire : un runner
+    /// distant n'a cette valeur que si une autre source la donne.
+    Wsl,
+    Macos,
+}
+
+impl System {
+    /// D'après le champ `os` de l'API GitHub (« Linux », « Windows », « macOS »).
+    /// `None` si GitHub ne le connaît pas (« unknown » avant la première connexion).
+    pub fn from_github(os: &str) -> Option<Self> {
+        let os = os.to_ascii_lowercase();
+        if os.starts_with("win") {
+            Some(Self::Windows)
+        } else if os.starts_with("linux") {
+            Some(Self::Linux)
+        } else if os.starts_with("mac") || os.starts_with("osx") {
+            Some(Self::Macos)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RunnerView {
     pub name: String,
     pub kind: ViewKind,
+    pub system: Option<System>,
     pub scope: Scope,
     pub scope_label: String,
     pub labels: Vec<String>,
@@ -108,6 +138,10 @@ pub fn merge(
                 RunnerKind::Wsl => ViewKind::Wsl,
                 RunnerKind::Windows => ViewKind::Windows,
             },
+            system: Some(match r.kind {
+                RunnerKind::Wsl => System::Wsl,
+                RunnerKind::Windows => System::Windows,
+            }),
             scope: r.scope.clone(),
             scope_label: r.scope.label(),
             labels: remote
@@ -129,6 +163,7 @@ pub fn merge(
             views.push(RunnerView {
                 name: g.name.clone(),
                 kind: ViewKind::Remote,
+                system: System::from_github(&g.os),
                 scope: scope.clone(),
                 scope_label: scope.label(),
                 labels: g.labels.iter().map(|l| l.name.clone()).collect(),
@@ -214,7 +249,24 @@ mod tests {
             ]
         );
         assert_eq!(v[4].kind, ViewKind::Remote);
+        // Local : le type d'installation fait foi. Distant : ce que dit GitHub.
+        assert_eq!(v[0].system, Some(System::Wsl));
+        assert_eq!(v[4].system, Some(System::Linux));
         assert_eq!(summary(&v), (1, 1));
+    }
+
+    #[test]
+    fn systeme_selon_github() {
+        for (os, expected) in [
+            ("Linux", Some(System::Linux)),
+            ("Windows", Some(System::Windows)),
+            ("macOS", Some(System::Macos)),
+            ("unknown", None),
+            ("", None),
+        ] {
+            assert_eq!(System::from_github(os), expected, "{os}");
+        }
+        assert_eq!(serde_json::to_string(&System::Wsl).unwrap(), "\"wsl\"");
     }
 
     #[test]
