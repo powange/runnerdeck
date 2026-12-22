@@ -25,6 +25,12 @@ const tokenAlert = computed(() => tokenWarning(tokenDaysLeft.value))
 
 const rowId = (r: RunnerView) => `${r.scope_label}/${r.name}`
 
+// `numeric` : pc-wsl-2 passe avant pc-wsl-10.
+const byText = new Intl.Collator('fr', { numeric: true, sensitivity: 'base' }).compare
+/** Runners de ce PC d'abord, puis par nom (et par dépôt à nom égal). */
+const compareRunners = (a: RunnerView, b: RunnerView) =>
+  Number(b.local) - Number(a.local) || byText(a.name, b.name) || byText(a.scope_label, b.scope_label)
+
 // Depuis quand chaque runner occupé attend que GitHub liste son job (clé : rowId).
 const waitingSince = new Map<string, number>()
 /** GitHub met parfois une trentaine de secondes à lister un job qui démarre. */
@@ -42,7 +48,7 @@ function apply(u: RunnersUpdate) {
   for (const id of [...waitingSince.keys()]) {
     if (!waiting.has(id)) waitingSince.delete(id)
   }
-  runners.value = u.runners
+  runners.value = [...u.runners].sort(compareRunners)
   guard.value = u.guard
   tokenDaysLeft.value = u.token_days_left
   lastUpdate.value = new Date(u.updated_at)
