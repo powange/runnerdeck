@@ -20,8 +20,16 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      - run: cargo clippy -p runnerdeck-core --all-targets -- -D warnings
-      - run: cargo test -p runnerdeck-core
+      - run: cargo clippy -p runnerdeck-core -p runnerdeck-server --all-targets -- -D warnings
+      - run: cargo test -p runnerdeck-core -p runnerdeck-server
+
+  docker:
+    name: Serveur et agent (image Docker)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t ghcr.io/powange/runnerdeck-server:latest .
+      - run: bash deploy/essai.sh
 
   windows:
     name: Appli Windows (build)

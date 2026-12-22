@@ -42,6 +42,25 @@ jobs:
             echo "release=true" >> "$GITHUB_OUTPUT"
           fi
 
+  image:
+    name: Image du serveur et de l'agent
+    needs: check
+    if: needs.check.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/powange/runnerdeck-server
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t "$IMAGE:$VERSION" -t "$IMAGE:latest" .
+      - run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - run: docker push "$IMAGE:$VERSION" && docker push "$IMAGE:latest"
+
   release:
     name: Installateur signé et latest.json
     needs: check

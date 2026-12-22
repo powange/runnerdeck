@@ -1,5 +1,7 @@
 //! CPU et mémoire consommés par chaque runner de ce PC.
 //!
+//! L'agent des autres machines (`agent.rs`) réutilise le calcul et le rattachement des conteneurs.
+//!
 //! - WSL : le cgroup du service systemd donne le temps CPU et la mémoire du runner et de tout ce
 //!   qu'il lance. Les conteneurs d'un job tournent hors de ce cgroup : on les rattache au runner
 //!   (voir `owns_container`) et on ajoute les chiffres de `docker stats`.
@@ -13,7 +15,7 @@
 use crate::exec::Exec;
 use crate::inventory::LocalRunner;
 use crate::Result;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -46,7 +48,7 @@ impl Host {
 }
 
 /// Consommation d'un runner, pour l'interface.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunnerUsage {
     pub scope_label: String,
     pub name: String,
@@ -118,15 +120,15 @@ exit 0
 "#;
 
 #[derive(Debug, Default, PartialEq)]
-struct ServiceSample {
-    cpu_usec: u64,
-    memory: u64,
+pub(crate) struct ServiceSample {
+    pub(crate) cpu_usec: u64,
+    pub(crate) memory: u64,
     /// Étiquette Docker du runner, si un job tourne.
-    label: Option<String>,
+    pub(crate) label: Option<String>,
 }
 
 #[derive(Debug, Default, PartialEq)]
-struct Container {
+pub(crate) struct Container {
     id: String,
     compose_dir: String,
     mounts: Vec<String>,
@@ -134,10 +136,10 @@ struct Container {
 }
 
 #[derive(Debug, Default)]
-struct WslSample {
+pub(crate) struct WslSample {
     /// Secondes depuis le démarrage de la VM.
-    time: f64,
-    services: HashMap<usize, ServiceSample>,
+    pub(crate) time: f64,
+    pub(crate) services: HashMap<usize, ServiceSample>,
     containers: Vec<Container>,
     /// Par conteneur : cœurs occupés (1.0 = un cœur) et octets.
     stats: HashMap<String, (f64, u64)>,
@@ -163,7 +165,7 @@ fn parse_size(s: &str) -> Option<u64> {
     Some((value * factor) as u64)
 }
 
-fn parse_sample(text: &str) -> Option<WslSample> {
+pub(crate) fn parse_sample(text: &str) -> Option<WslSample> {
     let mut out = WslSample::default();
     let mut timed = false;
     for line in text.lines() {
@@ -283,7 +285,7 @@ impl WslSampler {
         Ok(self.compute(runners, &sample, host))
     }
 
-    fn compute(
+    pub(crate) fn compute(
         &mut self,
         runners: &[LocalRunner],
         sample: &WslSample,
@@ -494,7 +496,10 @@ pub fn service_pids(services: &[String]) -> Vec<(String, u32)> {
 
 #[cfg(not(windows))]
 fn total_memory() -> Option<u64> {
-    None
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = text.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
+    let kib: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+    Some(kib * 1024)
 }
 
 #[cfg(windows)]

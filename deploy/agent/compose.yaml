@@ -1,0 +1,28 @@
+# Agent RunnerDeck : sur chaque machine Linux qui a des runners.
+# Variables à renseigner dans Portainer (ou dans un fichier .env à côté) :
+#   RUNNERDECK_SERVEUR   adresse du serveur, par exemple http://192.168.1.20:8787
+#   RUNNERDECK_CLE       la même clé que le serveur
+#   RUNNERDECK_MACHINE   facultatif, nom affiché (par défaut, celui de la machine)
+name: runnerdeck-agent
+services:
+  agent:
+    image: ghcr.io/powange/runnerdeck-server:latest
+    pull_policy: always
+    command: agent
+    restart: unless-stopped
+    environment:
+      RUNNERDECK_SERVEUR: ${RUNNERDECK_SERVEUR:?adresse du serveur, par exemple http://192.168.1.20:8787}
+      RUNNERDECK_CLE: ${RUNNERDECK_CLE:?la même clé que le serveur}
+      RUNNERDECK_MACHINE: ${RUNNERDECK_MACHINE:-}
+    # Voir les processus et les compteurs de la machine, pas ceux du conteneur.
+    pid: host
+    cgroup: host
+    volumes:
+      # Fichiers de la machine, en lecture seule : le nom de chaque runner est dans son dossier.
+      - /:/host:ro
+      # Conteneurs lancés par les jobs. Attention : ce socket donne tous les droits sur Docker.
+      - /var/run/docker.sock:/var/run/docker.sock
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [DAC_READ_SEARCH]
+    security_opt: ["no-new-privileges:true"]

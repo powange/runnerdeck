@@ -3,7 +3,8 @@
 use runnerdeck_core::exec::SystemExec;
 use runnerdeck_core::github::GitHub;
 use runnerdeck_core::inventory::Config;
-use runnerdeck_core::secrets::{SecretStore, GITHUB_TOKEN};
+use runnerdeck_core::relay::RelayClient;
+use runnerdeck_core::secrets::{SecretStore, GITHUB_TOKEN, SERVER_KEY};
 use runnerdeck_core::{Error, Result};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -43,6 +44,17 @@ impl AppState {
     pub fn github(&self) -> Result<GitHub> {
         let token = self.secrets.get(GITHUB_TOKEN)?.ok_or(Error::NoToken)?;
         GitHub::new(token)
+    }
+
+    /// Serveur de mesures des autres machines, s'il est réglé.
+    pub fn relay(&self) -> Result<Option<RelayClient>> {
+        let Some(url) = self.config().server_url else {
+            return Ok(None);
+        };
+        self.secrets
+            .get(SERVER_KEY)?
+            .map(|key| RelayClient::new(&url, key))
+            .transpose()
     }
 
     /// Lanceur de l'auxiliaire administrateur (UAC).

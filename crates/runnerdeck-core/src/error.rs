@@ -36,6 +36,8 @@ pub enum Error {
     /// Échec rapporté par l'auxiliaire administrateur (message déjà rédigé).
     #[error("{0}")]
     Helper(String),
+    #[error("serveur RunnerDeck : {0}")]
+    Server(String),
     #[error("E/S : {0}")]
     Io(#[from] std::io::Error),
 }

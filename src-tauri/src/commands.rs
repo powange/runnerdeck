@@ -7,7 +7,8 @@ use runnerdeck_core::github::{GhRunner, Scope};
 use runnerdeck_core::inventory::{Config, DockerMode, RunnerKind};
 use runnerdeck_core::ops::{self, AddRequest, Ctx, Progress, WinCtx};
 use runnerdeck_core::redact::redact;
-use runnerdeck_core::secrets::GITHUB_TOKEN;
+use runnerdeck_core::relay::{normalize_url, RelayClient, ServerState};
+use runnerdeck_core::secrets::{GITHUB_TOKEN, SERVER_KEY};
 use runnerdeck_core::state::{attach_jobs, merge, RunnerView, Status};
 use runnerdeck_core::winrunner::{self, HelperOp, HelperRequest};
 use runnerdeck_core::wintools::{self, Tool, ToolsStatus};
@@ -337,6 +338,57 @@ pub fn settings_set(app: AppHandle, state: State<'_, AppState>, settings: Settin
     crate::autostart::sync(&app, cfg.start_with_windows);
     crate::keepalive::refresh(&app);
     Ok(Settings::from(&cfg))
+}
+
+/// Serveur de mesures des autres machines. La clé n'est jamais renvoyée à l'interface.
+#[derive(Serialize)]
+pub struct ServerSettings {
+    url: String,
+    has_key: bool,
+}
+
+#[tauri::command]
+pub fn server_get(state: State<'_, AppState>) -> R<ServerSettings> {
+    Ok(ServerSettings {
+        url: state.config().server_url.unwrap_or_default(),
+        has_key: state.secrets.get(SERVER_KEY)?.is_some(),
+    })
+}
+
+/// Interroge le serveur avec les valeurs saisies ; clé vide : celle déjà enregistrée.
+#[tauri::command]
+pub async fn server_test(state: State<'_, AppState>, url: String, key: String) -> R<ServerState> {
+    let key = match key.trim() {
+        "" => state
+            .secrets
+            .get(SERVER_KEY)?
+            .ok_or_else(|| Error::Invalid("saisis la clé d'accès du serveur".into()))?,
+        k => SecretString::from(k.to_owned()),
+    };
+    Ok(RelayClient::new(&url, key)?.fetch().await?)
+}
+
+/// Enregistre l'adresse et, si elle est saisie, la clé.
+#[tauri::command]
+pub fn server_save(state: State<'_, AppState>, url: String, key: String) -> R<ServerSettings> {
+    let url = normalize_url(&url)?;
+    let key = key.trim();
+    if !key.is_empty() {
+        state
+            .secrets
+            .set(SERVER_KEY, &SecretString::from(key.to_owned()))?;
+    } else if state.secrets.get(SERVER_KEY)?.is_none() {
+        return Err(Error::Invalid("saisis la clé d'accès du serveur".into()).into());
+    }
+    state.update_config(|c| c.server_url = Some(url))?;
+    server_get(state)
+}
+
+#[tauri::command]
+pub fn server_forget(state: State<'_, AppState>) -> R<()> {
+    state.secrets.delete(SERVER_KEY)?;
+    state.update_config(|c| c.server_url = None)?;
+    Ok(())
 }
 
 #[tauri::command]
