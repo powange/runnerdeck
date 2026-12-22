@@ -3016,7 +3016,7 @@ dependencies = [
 
 [[package]]
 name = "runnerdeck"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "async-trait",
  "runnerdeck-core",
@@ -3038,7 +3038,7 @@ dependencies = [
 
 [[package]]
 name = "runnerdeck-core"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "async-trait",
  "futures-util",
