@@ -13,6 +13,7 @@ pub mod package;
 pub mod redact;
 pub mod secrets;
 pub mod state;
+pub mod usage;
 #[cfg(windows)]
 pub mod winhelper;
 pub mod winrunner;

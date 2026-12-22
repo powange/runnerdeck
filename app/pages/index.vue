@@ -3,8 +3,8 @@ import { h, resolveComponent } from 'vue'
 import type { TableColumn, DropdownMenuItem } from '@nuxt/ui'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { openUrl } from '@tauri-apps/plugin-opener'
-import type { GuardState, JobInfo, RunnerView, RunnersUpdate } from '~/types'
-import { KIND_LABEL, STATUS_COLOR, STATUS_LABEL, elapsedSince, tokenWarning } from '~/types'
+import type { GuardState, JobInfo, RunnerUsage, RunnerView, RunnersUpdate } from '~/types'
+import { KIND_LABEL, STATUS_COLOR, STATUS_LABEL, elapsedSince, formatBytes, formatPercent, tokenWarning } from '~/types'
 
 const UBadge = resolveComponent('UBadge')
 const UButton = resolveComponent('UButton')
@@ -23,7 +23,7 @@ const guard = ref<GuardState>({ docker_ok: null, paused: [], failures: 0 })
 const tokenDaysLeft = ref<number | null>(null)
 const tokenAlert = computed(() => tokenWarning(tokenDaysLeft.value))
 
-const rowId = (r: RunnerView) => `${r.scope_label}/${r.name}`
+const rowId = (r: { scope_label: string, name: string }) => `${r.scope_label}/${r.name}`
 
 // `numeric` : pc-wsl-2 passe avant pc-wsl-10.
 const byText = new Intl.Collator('fr', { numeric: true, sensitivity: 'base' }).compare
@@ -66,20 +66,47 @@ async function refresh(force = true) {
   }
 }
 
+// CPU et mémoire : mesurés à part, toutes les 5 secondes environ (clé : rowId).
+const usage = useState<Record<string, RunnerUsage & { at: number }>>('runners-usage', () => ({}))
+/** Au-delà, la mesure n'arrive plus (WSL muet, fenêtre restée cachée) : on ne montre rien. */
+const USAGE_MAX_AGE_MS = 25_000
+function applyUsage(list: RunnerUsage[]) {
+  const at = Date.now()
+  usage.value = { ...usage.value, ...Object.fromEntries(list.map(u => [rowId(u), { ...u, at }])) }
+}
+function usageOf(r: RunnerView) {
+  const u = usage.value[rowId(r)]
+  return r.local && r.status !== 'stopped' && u && now.value - u.at < USAGE_MAX_AGE_MS ? u : null
+}
+function usageCell(r: RunnerView, text: (u: RunnerUsage) => string) {
+  const u = usageOf(r)
+  if (!u) {
+    const title = !r.local ? 'Mesuré seulement pour les runners de ce PC' : undefined
+    return h('span', { class: 'text-dimmed', title }, '–')
+  }
+  const title = u.containers
+    ? `Part du PC entier, ${u.containers} conteneur${u.containers > 1 ? 's' : ''} Docker compris`
+    : 'Part du PC entier'
+  return h('span', { class: 'tabular-nums whitespace-nowrap', title }, text(u))
+}
+
 // Horloge pour la durée des jobs en cours.
 const now = ref(Date.now())
 let clock: ReturnType<typeof setInterval> | undefined
 let unlisten: UnlistenFn | undefined
+let unlistenUsage: UnlistenFn | undefined
 onMounted(async () => {
   clock = setInterval(() => { now.value = Date.now() }, 1000)
   // L'actualisation est faite par la boucle de fond de l'appli : on écoute ses résultats.
   unlisten = await listen<RunnersUpdate>('runners:updated', e => apply(e.payload))
+  unlistenUsage = await listen<RunnerUsage[]>('runners:usage', e => applyUsage(e.payload))
   connected.value = !!(await call<{ login: string } | null>('auth_status', undefined, { silent: true }).catch(() => null))
   await refresh(false)
 })
 onBeforeUnmount(() => {
   clearInterval(clock)
   unlisten?.()
+  unlistenUsage?.()
 })
 
 const busy = computed(() => runners.value.filter(r => r.local && r.status === 'busy').length)
@@ -179,6 +206,17 @@ const columns: TableColumn<RunnerView>[] = [
     accessorKey: 'status',
     header: 'État',
     cell: ({ row }) => h(UBadge, { color: STATUS_COLOR[row.original.status], variant: 'subtle' }, () => STATUS_LABEL[row.original.status]),
+  },
+  {
+    id: 'cpu',
+    header: 'CPU',
+    cell: ({ row }) => usageCell(row.original, u => u.cpu === null ? '…' : formatPercent(u.cpu)),
+  },
+  {
+    id: 'memory',
+    header: 'Mémoire',
+    cell: ({ row }) => usageCell(row.original, u =>
+      formatBytes(u.memory) + (u.memory_percent === null ? '' : ` (${formatPercent(u.memory_percent)})`)),
   },
   {
     id: 'actions',

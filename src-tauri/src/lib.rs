@@ -6,6 +6,7 @@ mod keepalive;
 mod refresh;
 mod state;
 mod tray;
+mod usage;
 
 use runnerdeck_core::exec::SystemExec;
 use runnerdeck_core::inventory::Config;
@@ -89,6 +90,7 @@ pub fn run() {
             }
             tray::build(app.handle())?;
             refresh::spawn_loop(app.handle().clone());
+            usage::spawn_loops(app.handle().clone());
             tracing::info!("RunnerDeck {} démarré", env!("CARGO_PKG_VERSION"));
             Ok(())
         })

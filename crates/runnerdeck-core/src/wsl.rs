@@ -64,7 +64,7 @@ async fn bash(
 
 /// Comme `bash`, avec un délai choisi (opérations longues : apt, téléchargements, enregistrement).
 #[allow(clippy::too_many_arguments)]
-async fn bash_t(
+pub(crate) async fn bash_t(
     exec: &dyn Exec,
     distro: &str,
     user: &str,
@@ -133,13 +133,13 @@ pub fn runner_dir(name: &str) -> Result<String> {
     Ok(format!("{RUNNERS_ROOT}/{name}"))
 }
 
-fn check_dir(dir: &str) -> Result<()> {
+pub(crate) fn check_dir(dir: &str) -> Result<()> {
     let inner = dir.strip_prefix(&format!("{RUNNERS_ROOT}/")).unwrap_or("");
     validate_name(inner)
         .map_err(|_| Error::Invalid(format!("dossier hors de {RUNNERS_ROOT} : {dir}")))
 }
 
-fn check_service(service: &str) -> Result<()> {
+pub(crate) fn check_service(service: &str) -> Result<()> {
     let ok = service.starts_with("actions.runner.")
         && service.ends_with(".service")
         && service
