@@ -138,7 +138,7 @@ async function saveSettings() {
             <div class="text-sm">
               <p>Version installée : <strong>{{ updater.current.value || '…' }}</strong></p>
               <p v-if="updater.available.value">
-                Version {{ updater.available.value.version }} disponible.
+                Version {{ updater.available.value.version }} disponible<template v-if="updater.waitingText.value"> : {{ updater.waitingText.value }}</template>.
               </p>
               <p v-else-if="!updater.checking.value && !updater.lastError.value" class="text-muted">
                 L'appli vérifie seule toutes les heures.
@@ -154,8 +154,8 @@ async function saveSettings() {
               </p>
             </div>
             <div class="flex gap-2">
-              <UButton label="Rechercher" color="neutral" variant="outline" :loading="updater.checking.value" @click="updater.checkNow" />
-              <UButton v-if="updater.available.value" label="Installer et redémarrer" :loading="updater.installing.value" @click="updater.installNow" />
+              <UButton label="Rechercher" color="neutral" variant="outline" :loading="updater.checking.value" :disabled="updater.installing.value" @click="updater.checkNow" />
+              <UButton v-if="updater.available.value" label="Installer et redémarrer" :loading="updater.installing.value || updater.preparing.value" @click="updater.requestInstall" />
             </div>
           </div>
         </UCard>
