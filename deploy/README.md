@@ -2,10 +2,12 @@
 
 - Un **serveur**, une seule fois, sur une machine toujours allumée : il garde la dernière mesure de
   chaque machine, en mémoire.
-- Un **agent** sur chaque machine Linux qui a des runners : il les trouve seul et envoie leurs
+- **RunnerDeck** sur chaque PC Windows : relié au serveur, il lit les chiffres des autres machines et
+  envoie les siens (runners WSL et Windows), même fenêtre fermée. Pas besoin d'agent.
+- Un **agent** sur chaque machine Linux sans RunnerDeck : il les trouve seul et envoie leurs
   chiffres toutes les 5 secondes. Aucun port n'est à ouvrir sur ces machines.
 
-Les deux utilisent la même image, pour processeurs Intel et AMD (x86-64).
+Le serveur et l'agent utilisent la même image, pour processeurs Intel et AMD (x86-64).
 
 ## 1. Le serveur
 
@@ -19,7 +21,7 @@ Dans Portainer : **Stacks**, **Add stack**, **Repository**.
 | Variable `RUNNERDECK_CLE` | une clé d'au moins 16 caractères, par exemple `openssl rand -hex 24` |
 | Variable `RUNNERDECK_PORT` | facultatif, `8787` par défaut |
 
-## 2. L'agent, sur chaque machine
+## 2. L'agent, sur chaque machine Linux sans RunnerDeck
 
 Même chose avec `deploy/agent/compose.yaml` et ces variables :
 
@@ -39,7 +41,7 @@ docker compose up -d
 
 Son journal (`docker logs`) donne la liste des runners mesurés, ou la raison d'un échec.
 
-## 3. L'appli
+## 3. L'appli, sur chaque PC
 
 **Réglages**, **Runners des autres machines** : saisir l'adresse et la clé, **Tester**, puis
 **Enregistrer**. Les chiffres apparaissent sur les runners « Distant », en part de leur machine.

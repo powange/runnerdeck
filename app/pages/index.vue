@@ -82,7 +82,7 @@ function usageOf(r: RunnerView) {
 function usageCell(r: RunnerView, text: (u: RunnerUsage) => string) {
   const u = usageOf(r)
   if (!u) {
-    const title = !r.local ? 'Pas de mesure reçue. Pour les autres machines, règle le serveur de mesures dans les Réglages.' : undefined
+    const title = !r.local ? 'Pas de mesure reçue. Pour une autre machine : RunnerDeck ou l\'agent doit y tourner, relié au même serveur (Réglages).' : undefined
     return h('span', { class: 'text-dimmed', title }, '–')
   }
   const whole = r.local ? 'Part du PC entier' : 'Part de sa machine entière'

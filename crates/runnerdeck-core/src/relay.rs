@@ -1,5 +1,5 @@
 //! Échanges avec le serveur de mesures (`runnerdeck-server`) : il reçoit les chiffres des agents
-//! installés sur les autres machines, et l'appli les lit.
+//! et des RunnerDeck installés sur les autres machines, et l'appli les lit.
 
 use crate::usage::RunnerUsage;
 use crate::{Error, Result};
@@ -23,13 +23,23 @@ pub enum MachineSystem {
     Wsl,
 }
 
-/// Ce qu'un agent envoie.
+/// Réponse à un envoi.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Receipt {
+    /// Une appli a lu les mesures il y a peu. Sinon, inutile de mesurer.
+    pub watched: bool,
+}
+
+/// Ce qu'un agent, ou une appli, envoie.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentReport {
     pub machine: String,
     pub system: MachineSystem,
     /// Version de l'agent.
     pub version: String,
+    /// Personne ne regarde : la machine est là, mais ne mesure pas.
+    #[serde(default)]
+    pub paused: bool,
     pub runners: Vec<RunnerUsage>,
 }
 
@@ -129,9 +139,11 @@ impl RelayClient {
         }
     }
 
-    pub async fn push(&self, report: &AgentReport) -> Result<()> {
-        self.send(self.http.post(&self.url).json(report)).await?;
-        Ok(())
+    /// Envoie une mesure ; renvoie vrai si quelqu'un regarde les chiffres.
+    pub async fn push(&self, report: &AgentReport) -> Result<bool> {
+        let resp = self.send(self.http.post(&self.url).json(report)).await?;
+        // Un serveur 0.4.0 répond sans contenu : dans le doute, on mesure.
+        Ok(resp.json::<Receipt>().await.map_or(true, |r| r.watched))
     }
 
     pub async fn fetch(&self) -> Result<ServerState> {

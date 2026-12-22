@@ -82,6 +82,8 @@ pub fn run() {
                 last_update: Mutex::new(None),
                 token: Mutex::new(Default::default()),
                 remote_systems: Mutex::new(Default::default()),
+                local_usage: Mutex::new(Default::default()),
+                watched: Default::default(),
                 org_repos: Mutex::new(Default::default()),
             });
             autostart::sync(app.handle(), start_with_windows);

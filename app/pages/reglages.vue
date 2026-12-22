@@ -69,9 +69,10 @@ async function testServer() {
       lines: s.machines.length
         ? s.machines.map((m) => {
             const seen = m.age_secs > 20 ? `, muette depuis ${m.age_secs < 120 ? `${m.age_secs} s` : `${Math.round(m.age_secs / 60)} min`}` : ''
-            return `${m.machine} : ${m.runners.length ? m.runners.map(r => r.name).join(', ') : 'aucun runner en marche'}${seen}`
+            const names = m.runners.map(r => r.name).join(', ') || (m.paused ? 'connectée, mesure à la demande' : 'aucun runner en marche')
+            return `${m.machine} : ${names}${seen}`
           })
-        : ['Aucune machine ne lui envoie encore de mesures : installe l\'agent sur celles qui ont des runners.'],
+        : ['Aucune machine ne lui envoie encore de mesures. Relie-lui RunnerDeck sur chaque PC, ou installe l\'agent sur les machines Linux.'],
     }
   }
   catch (e) {
@@ -265,7 +266,8 @@ async function saveSettings() {
           <form class="space-y-4" @submit.prevent="saveServer">
             <p class="text-sm text-muted">
               Un petit serveur, par exemple dans Portainer, rassemble le CPU et la mémoire des runners de
-              tes autres machines Linux.
+              toutes tes machines. Règle-le dans RunnerDeck sur chaque PC : l'appli y lit les chiffres des
+              autres et y envoie les siens. Une machine Linux sans RunnerDeck utilise l'agent.
               <a
                 :href="SERVER_HELP_URL"
                 class="text-primary hover:underline"

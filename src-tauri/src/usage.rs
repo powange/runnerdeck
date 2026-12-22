@@ -1,16 +1,19 @@
 //! CPU et mémoire des runners, publiés à l'interface (événement `runners:usage`).
 //!
-//! Trois boucles séparées, pour qu'une source lente ne retarde pas les autres : WSL, Windows, et le
-//! serveur qui rassemble les mesures des autres machines.
-//! Elles ne mesurent rien quand la fenêtre est cachée ou réduite.
+//! Boucles séparées, pour qu'une source lente ne retarde pas les autres : WSL, Windows, et le serveur
+//! qui rassemble les mesures des autres machines (une pour lire, une pour envoyer celles de ce PC).
+//! Rien n'est mesuré quand la fenêtre est cachée ou réduite, sauf si une autre machine regarde les
+//! chiffres de ce PC.
 
 use crate::refresh::{learn_systems, RemoteSystems};
 use crate::state::AppState;
 use runnerdeck_core::inventory::{LocalRunner, RunnerKind};
 use runnerdeck_core::redact::redact;
-use runnerdeck_core::relay::{MachineSystem, ServerState, MAX_AGE_SECS};
+use runnerdeck_core::relay::{AgentReport, MachineSystem, ServerState, MAX_AGE_SECS};
 use runnerdeck_core::state::{RunnerView, Status, System};
 use runnerdeck_core::usage::{processes, service_pids, Host, RunnerUsage, WinSampler, WslSampler};
+use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -25,6 +28,22 @@ const RETRY: Duration = Duration::from_secs(30);
 fn window_shown(app: &AppHandle) -> bool {
     app.get_webview_window("main")
         .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
+}
+
+/// Par type de runner : date et chiffres de la dernière mesure.
+pub type LocalUsage = HashMap<RunnerKind, (Instant, Vec<RunnerUsage>)>;
+
+fn wanted(app: &AppHandle, state: &AppState) -> bool {
+    window_shown(app) || state.watched.load(Ordering::Relaxed)
+}
+
+fn publish_local(app: &AppHandle, kind: RunnerKind, usage: Vec<RunnerUsage>) {
+    app.state::<AppState>()
+        .local_usage
+        .lock()
+        .unwrap()
+        .insert(kind, (Instant::now(), usage.clone()));
+    publish(app, usage);
 }
 
 /// Runners locaux de ce type dont le service tournait à la dernière actualisation.
@@ -60,7 +79,7 @@ async fn wsl_loop(app: AppHandle, host: Host) {
         let free = state.op_lock.try_lock().is_ok();
         let runners = started(&state, RunnerKind::Wsl);
         let (true, true, false, Some(distro)) = (
-            window_shown(&app),
+            wanted(&app, &state),
             free,
             runners.is_empty(),
             state.config().wsl_distro,
@@ -73,7 +92,7 @@ async fn wsl_loop(app: AppHandle, host: Host) {
             Ok(usage) => {
                 // Première mesure : la suivante, qui donne le CPU, vient sans attendre.
                 let first = usage.iter().any(|u| u.cpu.is_none());
-                publish(&app, usage);
+                publish_local(&app, RunnerKind::Wsl, usage);
                 if first {
                     TICK
                 } else {
@@ -96,7 +115,7 @@ async fn windows_loop(app: AppHandle, host: Host) {
     loop {
         let state = app.state::<AppState>();
         let runners = started(&state, RunnerKind::Windows);
-        if !window_shown(&app) || runners.is_empty() {
+        if !wanted(&app, &state) || runners.is_empty() {
             sampler.reset();
             published = None;
             tokio::time::sleep(TICK).await;
@@ -109,7 +128,7 @@ async fn windows_loop(app: AppHandle, host: Host) {
                 if published.map_or(true, |t| t.elapsed() >= EVERY) {
                     let usage = sampler.report(&runners, &host, Instant::now());
                     let first = usage.iter().any(|u| u.cpu.is_none());
-                    publish(&app, usage);
+                    publish_local(&app, RunnerKind::Windows, usage);
                     published = (!first).then(Instant::now);
                 }
                 tokio::time::sleep(TICK).await;
@@ -189,9 +208,60 @@ async fn remote_loop(app: AppHandle) {
     }
 }
 
+/// Envoie au serveur les chiffres des runners de ce PC, pour les RunnerDeck des autres machines.
+/// Sans personne pour les regarder, l'envoi continue, vide : sa réponse dit quand mesurer.
+async fn share_loop(app: AppHandle) {
+    // Un agent peut tourner dans WSL, dont le nom est aussi celui du PC : on distingue les deux.
+    let pc = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into());
+    let machine = format!("{pc} (RunnerDeck)");
+    let mut failing = false;
+    loop {
+        tokio::time::sleep(EVERY).await;
+        let state = app.state::<AppState>();
+        let client = match state.relay() {
+            Ok(Some(client)) if !state.config().runners.is_empty() => client,
+            _ => {
+                state.watched.store(false, Ordering::Relaxed);
+                continue;
+            }
+        };
+        let runners = state
+            .local_usage
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|(at, _)| at.elapsed().as_secs() <= MAX_AGE_SECS)
+            .flat_map(|(_, usage)| usage.clone())
+            .collect();
+        let report = AgentReport {
+            machine: machine.clone(),
+            // Ne sert que pour les runners Linux ; GitHub reconnaît lui-même ceux de Windows.
+            system: MachineSystem::Wsl,
+            version: env!("CARGO_PKG_VERSION").into(),
+            paused: !wanted(&app, &state),
+            runners,
+        };
+        let watched = match client.push(&report).await {
+            Ok(watched) => {
+                failing = false;
+                watched
+            }
+            Err(e) => {
+                if !failing {
+                    tracing::warn!("envoi des mesures de ce PC : {}", redact(&e.to_string()));
+                }
+                failing = true;
+                false
+            }
+        };
+        state.watched.store(watched, Ordering::Relaxed);
+    }
+}
+
 pub fn spawn_loops(app: AppHandle) {
     let host = Host::current();
     tauri::async_runtime::spawn(wsl_loop(app.clone(), host));
     tauri::async_runtime::spawn(windows_loop(app.clone(), host));
-    tauri::async_runtime::spawn(remote_loop(app));
+    tauri::async_runtime::spawn(remote_loop(app.clone()));
+    tauri::async_runtime::spawn(share_loop(app));
 }
