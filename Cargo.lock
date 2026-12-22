@@ -3077,7 +3077,7 @@ dependencies = [
 
 [[package]]
 name = "runnerdeck"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "async-trait",
  "runnerdeck-core",
@@ -3099,7 +3099,7 @@ dependencies = [
 
 [[package]]
 name = "runnerdeck-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -3125,7 +3125,7 @@ dependencies = [
 
 [[package]]
 name = "runnerdeck-server"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "axum",
  "reqwest 0.12.28",

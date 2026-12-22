@@ -233,7 +233,7 @@ mod tests {
                 gh(1, "a", "online", true),
                 gh(2, "b", "online", false),
                 gh(3, "c", "offline", false),
-                gh(9, "geekom-1", "online", false),
+                gh(9, "geekom-1", "online", true),
             ],
         );
         let v = merge(&locals, &active, &map);
@@ -245,13 +245,14 @@ mod tests {
                 ("b", Status::Idle),
                 ("c", Status::Stopped),
                 ("d", Status::Unknown),
-                ("geekom-1", Status::Idle)
+                ("geekom-1", Status::Busy)
             ]
         );
         assert_eq!(v[4].kind, ViewKind::Remote);
         // Local : le type d'installation fait foi. Distant : ce que dit GitHub.
         assert_eq!(v[0].system, Some(System::Wsl));
         assert_eq!(v[4].system, Some(System::Linux));
+        // Le runner distant, occupé lui aussi, ne compte pas.
         assert_eq!(summary(&v), (1, 1));
     }
 

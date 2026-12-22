@@ -133,7 +133,9 @@ fn publish(app: &AppHandle, update: &RunnersUpdate) {
     let Some(tray) = app.tray_by_id(crate::tray::TRAY_ID) else {
         return;
     };
+    // `summary` ne compte que les runners de ce PC, pas ceux des autres machines.
     let (busy, idle) = summary(&update.runners);
+    crate::tray::set_busy(&tray, busy > 0);
     let mut text = if !update.guard.paused.is_empty() {
         "RunnerDeck : en pause, Docker Desktop ne répond pas".to_owned()
     } else {

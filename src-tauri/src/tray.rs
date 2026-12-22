@@ -1,13 +1,36 @@
-//! Icône de la barre des tâches : infobulle « N occupés / M libres » et menu rapide.
+//! Icône de la barre des tâches : pastille orange pendant un job sur ce PC, infobulle
+//! « N occupés / M libres » et menu rapide.
 
 use crate::commands::service_all;
 use crate::state::AppState;
 use runnerdeck_core::wsl::ServiceAction;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager};
 
 pub const TRAY_ID: &str = "main";
+
+const ICON_IDLE: Image<'static> = tauri::include_image!("icons/32x32.png");
+/// La même, avec une pastille orange en haut à droite.
+const ICON_BUSY: Image<'static> = tauri::include_image!("icons/tray-busy.png");
+
+/// Icône affichée en ce moment : on ne la redessine que si l'état change.
+static BUSY_SHOWN: AtomicBool = AtomicBool::new(false);
+
+/// Affiche ou retire la pastille « job en cours ».
+pub fn set_busy(tray: &TrayIcon, busy: bool) {
+    if BUSY_SHOWN.swap(busy, Ordering::Relaxed) == busy {
+        return;
+    }
+    let icon = if busy { ICON_BUSY } else { ICON_IDLE };
+    if let Err(e) = tray.set_icon(Some(icon)) {
+        // On réessaiera à la prochaine actualisation.
+        BUSY_SHOWN.store(!busy, Ordering::Relaxed);
+        tracing::warn!("icône de la barre des tâches non changée : {e}");
+    }
+}
 
 pub fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
@@ -32,7 +55,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let sep2 = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(app, &[&open, &sep1, &start, &stop, &sep2, &quit])?;
 
-    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+    TrayIconBuilder::with_id(TRAY_ID)
+        .icon(ICON_IDLE)
         .tooltip("RunnerDeck")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -66,10 +90,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             {
                 show_main(tray.app_handle());
             }
-        });
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
-    }
-    builder.build(app)?;
+        })
+        .build(app)?;
     Ok(())
 }
