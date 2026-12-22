@@ -345,20 +345,19 @@ pub async fn suggest_names(
     scope: Scope,
     count: usize,
     kind: Option<RunnerKind>,
+    // Runner à dupliquer : les noms proposés suivent le sien.
+    like: Option<String>,
 ) -> R<Vec<String>> {
     let cfg = state.config();
-    let mut taken: Vec<String> = cfg
-        .runners
-        .iter()
-        .filter(|r| r.scope == scope)
-        .map(|r| r.name.clone())
-        .collect();
+    let kind = kind.unwrap_or(RunnerKind::Wsl);
+    let mut taken = cfg.taken_names(kind, &scope);
     if let Ok(list) = state.github()?.runners(&scope).await {
         taken.extend(list.into_iter().map(|r| r.name));
     }
-    let prefix = match kind {
-        Some(RunnerKind::Windows) => &cfg.win_name_prefix,
-        _ => &cfg.wsl_name_prefix,
+    let prefix = match (&like, kind) {
+        (Some(name), _) => ops::name_prefix(name),
+        (None, RunnerKind::Windows) => &cfg.win_name_prefix,
+        (None, RunnerKind::Wsl) => &cfg.wsl_name_prefix,
     };
     Ok(ops::suggest_names(prefix, count.clamp(1, 16), &taken))
 }
@@ -370,6 +369,9 @@ pub async fn runner_add(
     request: AddRequest,
 ) -> R<Vec<String>> {
     let _guard = state.op_lock.lock().await;
+    state
+        .config()
+        .check_new_names(request.kind, &request.scope, &request.names)?;
     let gh = state.github()?;
     let ctx = Ctx {
         exec: &state.exec,

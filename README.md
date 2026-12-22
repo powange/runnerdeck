@@ -15,6 +15,8 @@ arrêter des runners, sans ligne de commande.
   `config.sh --unattended` et installe le service systemd.
 - Assistant d'ajout de runners Windows natifs (v0.2) : service Windows sous le compte local
   `gh-runner`, sans droits administrateur. Voir plus bas.
+- Dupliquer un runner (menu de la ligne) : l'appli installe un ou plusieurs runners supplémentaires
+  du même type, pour le même dépôt et avec les mêmes étiquettes. Seuls les noms changent.
 - Suppression propre : service, désenregistrement GitHub (`config.sh remove`, ou l'API en repli), fichiers.
 - Démarrer et arrêter un runner, ou tous.
 - Journal systemd de chaque runner.

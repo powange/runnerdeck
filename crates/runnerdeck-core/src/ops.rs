@@ -114,6 +114,18 @@ pub fn suggest_names(prefix: &str, count: usize, taken: &[String]) -> Vec<String
     out
 }
 
+/// Préfixe à réutiliser pour les copies d'un runner : `pc-wsl-1` donne `pc-wsl`.
+pub fn name_prefix(name: &str) -> &str {
+    match name.rsplit_once('-') {
+        Some((prefix, n))
+            if !prefix.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            prefix
+        }
+        _ => name,
+    }
+}
+
 /// Ajoute des runners Linux WSL. Chaque runner ajouté avec succès est renvoyé, même si un
 /// suivant échoue ; un runner en échec est nettoyé (service, enregistrement, dossier).
 pub async fn add_wsl_runners(
@@ -562,5 +574,15 @@ mod tests {
             suggest_names("pc-wsl", 3, &taken),
             vec!["pc-wsl-2", "pc-wsl-4", "pc-wsl-5"]
         );
+    }
+
+    #[test]
+    fn prefixe_des_copies() {
+        assert_eq!(name_prefix("pc-wsl-1"), "pc-wsl");
+        assert_eq!(name_prefix("build-12"), "build");
+        assert_eq!(name_prefix("monrunner"), "monrunner");
+        assert_eq!(name_prefix("pc-wsl"), "pc-wsl");
+        assert_eq!(name_prefix("pc-"), "pc-");
+        assert_eq!(name_prefix("-1"), "-1");
     }
 }
