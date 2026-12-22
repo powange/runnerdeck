@@ -28,6 +28,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Portainer refuse de cloner un dépôt qui contient un lien symbolique.
+      - run: "! git ls-files -s | grep ^120000"
       - run: docker build -t ghcr.io/powange/runnerdeck-server:latest .
       - run: bash deploy/essai.sh
 
