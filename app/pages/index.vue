@@ -23,7 +23,25 @@ const guard = ref<GuardState>({ docker_ok: null, paused: [], failures: 0 })
 const tokenDaysLeft = ref<number | null>(null)
 const tokenAlert = computed(() => tokenWarning(tokenDaysLeft.value))
 
+const rowId = (r: RunnerView) => `${r.scope_label}/${r.name}`
+
+// Depuis quand chaque runner occupé attend que GitHub liste son job (clé : rowId).
+const waitingSince = new Map<string, number>()
+/** GitHub met parfois une trentaine de secondes à lister un job qui démarre. */
+const JOB_WAIT_MS = 2 * 60 * 1000
+
 function apply(u: RunnersUpdate) {
+  const waiting = new Set<string>()
+  for (const r of u.runners) {
+    if (r.status === 'busy' && !r.job) {
+      const id = rowId(r)
+      waiting.add(id)
+      if (!waitingSince.has(id)) waitingSince.set(id, Date.now())
+    }
+  }
+  for (const id of [...waitingSince.keys()]) {
+    if (!waiting.has(id)) waitingSince.delete(id)
+  }
   runners.value = u.runners
   guard.value = u.guard
   tokenDaysLeft.value = u.token_days_left
@@ -138,7 +156,6 @@ function jobTitle(job: JobInfo) {
 }
 
 // Ligne sous chaque runner occupé : job en cours et durée.
-const rowId = (r: RunnerView) => `${r.scope_label}/${r.name}`
 const expanded = computed<Record<string, boolean>>(() =>
   Object.fromEntries(runners.value.filter(r => r.status === 'busy').map(r => [rowId(r), true])))
 
@@ -255,6 +272,10 @@ const columns: TableColumn<RunnerView>[] = [
                 depuis {{ elapsedSince(row.original.job.started_at, now) }}
               </UBadge>
             </template>
+            <span v-else-if="now - (waitingSince.get(rowId(row.original)) ?? now) < JOB_WAIT_MS" class="flex items-center gap-2 text-muted">
+              <UIcon name="i-lucide-loader-circle" class="size-4 animate-spin" />
+              Job en cours de démarrage, GitHub ne l'a pas encore listé…
+            </span>
             <span v-else class="text-muted">Job en cours introuvable sur GitHub</span>
           </div>
         </template>
