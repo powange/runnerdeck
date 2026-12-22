@@ -27,6 +27,10 @@ pub struct AppState {
     pub token: Mutex<crate::refresh::TokenInfo>,
     /// Système des runners distants (cible, nom), donné par leur agent.
     pub remote_systems: Mutex<crate::refresh::RemoteSystems>,
+    /// Dernière mesure des runners de ce PC, par type, pour le serveur.
+    pub local_usage: Mutex<crate::usage::LocalUsage>,
+    /// Une autre machine regarde les chiffres de ce PC : on mesure même fenêtre fermée.
+    pub watched: std::sync::atomic::AtomicBool,
     /// Dépôts récents des organisations (pour trouver les jobs des runners d'organisation).
     pub org_repos: Mutex<std::collections::HashMap<String, (std::time::Instant, Vec<String>)>>,
 }

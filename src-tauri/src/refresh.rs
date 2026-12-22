@@ -84,9 +84,13 @@ pub fn set_token_expiration(state: &AppState, expires: Option<String>) {
 /// (cible, nom) → système.
 pub type RemoteSystems = HashMap<(String, String), System>;
 
-/// GitHub dit « Linux » même sous WSL : l'agent de la machine, lui, fait la différence.
+/// GitHub dit « Linux » même sous WSL : la machine, elle, fait la différence. Pour le reste
+/// (Windows, macOS), GitHub fait foi.
 fn apply_systems(runners: &mut [RunnerView], systems: &RemoteSystems) {
-    for v in runners.iter_mut().filter(|v| !v.local) {
+    for v in runners
+        .iter_mut()
+        .filter(|v| !v.local && v.system == Some(System::Linux))
+    {
         if let Some(s) = systems.get(&(v.scope_label.clone(), v.name.clone())) {
             v.system = Some(*s);
         }

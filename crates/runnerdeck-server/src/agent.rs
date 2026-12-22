@@ -51,10 +51,11 @@ pub async fn run(url: &str, key: String, machine: Option<String>) -> Result<(), 
             machine: machine.clone(),
             system,
             version: env!("CARGO_PKG_VERSION").into(),
+            paused: false,
             runners: measure.runners,
         };
         sent.say(match client.push(&report).await {
-            Ok(()) => "Mesures reçues par le serveur".to_owned(),
+            Ok(_) => "Mesures reçues par le serveur".to_owned(),
             Err(e) => format!("Envoi impossible, nouvel essai toutes les 5 secondes : {e}"),
         });
         tokio::time::sleep(if first { FIRST } else { EVERY }).await;

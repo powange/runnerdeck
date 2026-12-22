@@ -27,8 +27,8 @@ arrêter des runners, sans ligne de commande.
   Pour un runner d'organisation, l'appli cherche le job dans les 15 dépôts poussés le plus récemment.
 - CPU et mémoire de chaque runner de ce PC, en part du PC entier (100 % de CPU = tous les cœurs),
   mesurés toutes les 5 secondes environ quand la fenêtre est ouverte. Voir plus bas.
-- CPU et mémoire des runners des autres machines Linux, grâce à un serveur de mesures et un agent
-  à installer avec Docker : voir [deploy/README.md](deploy/README.md).
+- CPU et mémoire des runners des autres machines, grâce à un serveur de mesures à installer avec
+  Docker, relié à chaque RunnerDeck (ou à un agent sur les machines Linux sans l'appli) : voir [deploy/README.md](deploy/README.md).
 - Icône dans la barre des tâches : infobulle « N occupés / M libres », menu rapide.
   Fermer la fenêtre la cache ; les runners tournent de toute façon comme services.
 - Démarrage avec Windows (réglage, activé par défaut) : fenêtre cachée, sans UAC.
@@ -90,8 +90,9 @@ L'assistant crée l'utilisateur Linux `runner` et l'ajoute au groupe `docker` si
 - Non compté : `docker build` (il tourne dans le moteur Docker, commun à tous les runners), un
   conteneur lancé par une étape sans aucun de ces liens, et les conteneurs lancés par un runner
   Windows.
-- Runners des autres machines : GitHub ne donne pas ces chiffres. Un agent les mesure sur place et
-  les envoie à un serveur que l'appli lit ([deploy/README.md](deploy/README.md)).
+- Runners des autres machines : GitHub ne donne pas ces chiffres. Le RunnerDeck ou l'agent de chaque
+  machine les envoie à un serveur que l'appli lit. Fenêtre fermée, l'appli ne mesure que si une
+  autre machine regarde ([deploy/README.md](deploy/README.md)).
 
 ## Sécurité
 

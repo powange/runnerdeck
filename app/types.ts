@@ -64,7 +64,7 @@ export interface ServerSettings {
 
 export interface ServerState {
   version: string
-  machines: { machine: string, system: 'linux' | 'wsl', version: string, age_secs: number, runners: RunnerUsage[] }[]
+  machines: { machine: string, system: 'linux' | 'wsl', version: string, paused?: boolean, age_secs: number, runners: RunnerUsage[] }[]
 }
 
 export interface RunnersUpdate {

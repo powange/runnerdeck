@@ -2,7 +2,7 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{header::AUTHORIZATION, HeaderMap, StatusCode};
 use axum::routing::get;
 use axum::{Json, Router};
-use runnerdeck_core::relay::{AgentReport, MachineState, ServerState, DEFAULT_PORT, PATH};
+use runnerdeck_core::relay::{AgentReport, MachineState, Receipt, ServerState, DEFAULT_PORT, PATH};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 /// Une machine muette depuis plus longtemps est oubliée.
 const FORGET: Duration = Duration::from_secs(3600);
+/// Une appli ouverte lit les mesures toutes les 5 secondes : au-delà, plus personne ne regarde.
+const WATCHED: Duration = Duration::from_secs(30);
 const MAX_MACHINES: usize = 100;
 const MAX_BODY: usize = 256 * 1024;
 
@@ -17,6 +19,7 @@ struct App {
     /// Condensé de la clé : la comparaison ne dépend ni de sa longueur, ni de son début.
     key: [u8; 32],
     machines: Mutex<BTreeMap<String, (Instant, AgentReport)>>,
+    last_read: Mutex<Option<Instant>>,
 }
 
 impl App {
@@ -42,7 +45,7 @@ async fn receive(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
     body: axum::body::Bytes,
-) -> Result<StatusCode, StatusCode> {
+) -> Result<Json<Receipt>, StatusCode> {
     app.check(&headers)?;
     let report: AgentReport =
         serde_json::from_slice(&body).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
@@ -58,7 +61,10 @@ async fn receive(
         );
     }
     machines.insert(report.machine.clone(), (Instant::now(), report));
-    Ok(StatusCode::NO_CONTENT)
+    let last_read = *app.last_read.lock().unwrap();
+    Ok(Json(Receipt {
+        watched: last_read.is_some_and(|t| t.elapsed() < WATCHED),
+    }))
 }
 
 async fn read(
@@ -66,6 +72,7 @@ async fn read(
     headers: HeaderMap,
 ) -> Result<Json<ServerState>, StatusCode> {
     app.check(&headers)?;
+    *app.last_read.lock().unwrap() = Some(Instant::now());
     let mut machines = app.machines.lock().unwrap();
     machines.retain(|_, (at, _)| at.elapsed() < FORGET);
     Ok(Json(ServerState {
@@ -88,6 +95,7 @@ fn router(key: &str) -> Router {
         .with_state(Arc::new(App {
             key: Sha256::digest(key).into(),
             machines: Mutex::default(),
+            last_read: Mutex::default(),
         }))
 }
 
@@ -117,11 +125,11 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, router("une-cle-de-test-0001")).await });
         let client = |key: &str| RelayClient::new(&url, key.to_owned().into()).unwrap();
         let good = client("une-cle-de-test-0001");
-        assert!(good.fetch().await.unwrap().machines.is_empty());
         let report = |memory| AgentReport {
             machine: "geekom".into(),
             system: MachineSystem::Linux,
             version: "0.4.0".into(),
+            paused: false,
             runners: vec![RunnerUsage {
                 scope_label: "powange/app".into(),
                 name: "g-1".into(),
@@ -131,8 +139,12 @@ mod tests {
                 containers: 1,
             }],
         };
-        good.push(&report(1)).await.unwrap();
-        good.push(&report(2)).await.unwrap();
+        assert!(
+            !good.push(&report(1)).await.unwrap(),
+            "personne n'a encore lu"
+        );
+        assert_eq!(good.fetch().await.unwrap().machines.len(), 1);
+        assert!(good.push(&report(2)).await.unwrap());
         let state = good.fetch().await.unwrap();
         assert_eq!(state.machines.len(), 1);
         assert_eq!(state.machines[0].report, report(2));
