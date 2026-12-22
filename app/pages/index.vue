@@ -4,8 +4,9 @@ import type { TableColumn, DropdownMenuItem } from '@nuxt/ui'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import type { GuardState, JobInfo, RunnerUsage, RunnerView, RunnersUpdate } from '~/types'
-import { KIND_LABEL, STATUS_COLOR, STATUS_LABEL, elapsedSince, formatBytes, formatPercent, tokenWarning } from '~/types'
+import { STATUS_COLOR, STATUS_LABEL, elapsedSince, formatBytes, formatPercent, tokenWarning } from '~/types'
 
+const RunnerType = resolveComponent('RunnerType')
 const UBadge = resolveComponent('UBadge')
 const UButton = resolveComponent('UButton')
 const UDropdownMenu = resolveComponent('UDropdownMenu')
@@ -195,7 +196,7 @@ const expanded = computed<Record<string, boolean>>(() =>
 
 const columns: TableColumn<RunnerView>[] = [
   { accessorKey: 'name', header: 'Nom' },
-  { accessorKey: 'kind', header: 'Type', cell: ({ row }) => KIND_LABEL[row.original.kind] },
+  { accessorKey: 'kind', header: 'Type', cell: ({ row }) => h(RunnerType, { runner: row.original }) },
   { accessorKey: 'scope_label', header: 'Dépôt' },
   {
     accessorKey: 'labels',

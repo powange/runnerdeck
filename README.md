@@ -10,6 +10,8 @@ arrêter des runners, sans ligne de commande.
 - Connexion par jeton fine-grained, rangé dans le Gestionnaire d'identification Windows.
 - Tableau des runners : nom, type, dépôt, étiquettes, état (occupé, libre, hors ligne, arrêté),
   actualisé automatiquement. Les runners des mêmes dépôts installés ailleurs apparaissent en « Distant ».
+  Un logo indique le système de chaque runner. GitHub ne distingue pas WSL d'un Linux ordinaire :
+  un runner distant sous WSL s'affiche « Linux », sauf si l'agent de mesure y est installé (voir plus bas).
 - Assistant d'ajout de runners Linux WSL : dépôt ou organisation, vérification des prérequis,
   nombre, noms, étiquettes. L'appli télécharge `actions/runner`, vérifie son SHA-256, lance
   `config.sh --unattended` et installe le service systemd.

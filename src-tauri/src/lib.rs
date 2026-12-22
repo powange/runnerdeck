@@ -81,6 +81,7 @@ pub fn run() {
                 op_lock: tokio::sync::Mutex::new(()),
                 last_update: Mutex::new(None),
                 token: Mutex::new(Default::default()),
+                remote_systems: Mutex::new(Default::default()),
                 org_repos: Mutex::new(Default::default()),
             });
             autostart::sync(app.handle(), start_with_windows);

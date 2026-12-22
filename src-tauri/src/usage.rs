@@ -4,11 +4,12 @@
 //! serveur qui rassemble les mesures des autres machines.
 //! Elles ne mesurent rien quand la fenêtre est cachée ou réduite.
 
+use crate::refresh::{learn_systems, RemoteSystems};
 use crate::state::AppState;
 use runnerdeck_core::inventory::{LocalRunner, RunnerKind};
 use runnerdeck_core::redact::redact;
-use runnerdeck_core::relay::{ServerState, MAX_AGE_SECS};
-use runnerdeck_core::state::{RunnerView, Status};
+use runnerdeck_core::relay::{MachineSystem, ServerState, MAX_AGE_SECS};
+use runnerdeck_core::state::{RunnerView, Status, System};
 use runnerdeck_core::usage::{processes, service_pids, Host, RunnerUsage, WinSampler, WslSampler};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -122,27 +123,36 @@ async fn windows_loop(app: AppHandle, host: Host) {
     }
 }
 
-/// Chiffres du serveur pour les runners distants affichés. L'adresse GitHub donnée à `config.sh` a pu
-/// être tapée avec une autre casse : on reprend le nom et la cible de la liste GitHub.
-fn remote_usage(server: ServerState, views: &[RunnerView]) -> Vec<RunnerUsage> {
-    server
-        .machines
-        .into_iter()
-        .filter(|m| m.age_secs <= MAX_AGE_SECS)
-        .flat_map(|m| m.report.runners)
-        .filter_map(|u| {
-            let view = views.iter().find(|v| {
+/// Chiffres et système des runners distants affichés. L'adresse GitHub donnée à `config.sh` a pu être
+/// tapée avec une autre casse : on reprend le nom et la cible de la liste GitHub.
+fn remote_usage(server: ServerState, views: &[RunnerView]) -> (Vec<RunnerUsage>, RemoteSystems) {
+    let mut usage = Vec::new();
+    let mut systems = RemoteSystems::new();
+    for m in server.machines {
+        if m.age_secs > MAX_AGE_SECS {
+            continue;
+        }
+        let system = match m.report.system {
+            MachineSystem::Linux => System::Linux,
+            MachineSystem::Wsl => System::Wsl,
+        };
+        for u in m.report.runners {
+            let Some(view) = views.iter().find(|v| {
                 !v.local
                     && v.name.eq_ignore_ascii_case(&u.name)
                     && v.scope_label.eq_ignore_ascii_case(&u.scope_label)
-            })?;
-            Some(RunnerUsage {
+            }) else {
+                continue;
+            };
+            systems.insert((view.scope_label.clone(), view.name.clone()), system);
+            usage.push(RunnerUsage {
                 scope_label: view.scope_label.clone(),
                 name: view.name.clone(),
                 ..u
-            })
-        })
-        .collect()
+            });
+        }
+    }
+    (usage, systems)
 }
 
 async fn remote_loop(app: AppHandle) {
@@ -163,7 +173,9 @@ async fn remote_loop(app: AppHandle) {
         match client.fetch().await {
             Ok(server) => {
                 failing = false;
-                publish(&app, remote_usage(server, &views));
+                let (usage, systems) = remote_usage(server, &views);
+                publish(&app, usage);
+                learn_systems(&app, systems);
             }
             Err(e) => {
                 // Un seul message par panne : le serveur peut rester éteint longtemps.

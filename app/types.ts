@@ -6,10 +6,13 @@ export type Scope =
 
 export type Status = 'busy' | 'idle' | 'offline' | 'stopped' | 'unknown'
 export type ViewKind = 'wsl' | 'windows' | 'remote'
+export type System = 'windows' | 'linux' | 'wsl' | 'macos'
 
 export interface RunnerView {
   name: string
   kind: ViewKind
+  /** Null si GitHub ne le connaît pas. Un runner distant sous WSL y est vu comme « linux ». */
+  system: System | null
   scope: Scope
   scope_label: string
   labels: string[]
@@ -176,4 +179,11 @@ export const KIND_LABEL: Record<ViewKind, string> = {
   wsl: 'Linux WSL',
   windows: 'Windows',
   remote: 'Distant',
+}
+
+export const SYSTEM_LABEL: Record<System, string> = {
+  windows: 'Windows',
+  linux: 'Linux',
+  wsl: 'Linux WSL',
+  macos: 'macOS',
 }

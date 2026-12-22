@@ -25,6 +25,8 @@ pub struct AppState {
     pub last_update: Mutex<Option<crate::refresh::RunnersUpdate>>,
     /// Expiration du jeton GitHub, relue toutes les six heures.
     pub token: Mutex<crate::refresh::TokenInfo>,
+    /// Système des runners distants (cible, nom), donné par leur agent.
+    pub remote_systems: Mutex<crate::refresh::RemoteSystems>,
     /// Dépôts récents des organisations (pour trouver les jobs des runners d'organisation).
     pub org_repos: Mutex<std::collections::HashMap<String, (std::time::Instant, Vec<String>)>>,
 }
