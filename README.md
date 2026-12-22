@@ -51,7 +51,7 @@ arrêter des runners, sans ligne de commande.
     `docker info` à chaque actualisation : si Docker Desktop ne répond pas trois fois de suite, il met les runners libres
     en pause pour qu'ils ne prennent pas de jobs voués à l'échec (un runner occupé finit d'abord son job), et les relance quand Docker revient.
 - Un jeton fine-grained sur tes dépôts avec **Administration : lecture et écriture** et
-  **Actions : lecture**.
+  **Actions : lecture** (la page Réglages a un lien qui ouvre le formulaire GitHub déjà rempli).
 
 L'assistant crée l'utilisateur Linux `runner` et l'ajoute au groupe `docker` si besoin
 (bouton « Préparer la distribution »).

@@ -1,10 +1,19 @@
 <script setup lang="ts">
+import { openUrl } from '@tauri-apps/plugin-opener'
 import type { Account, Settings } from '~/types'
 import { tokenWarning } from '~/types'
 
 const { call } = useBackend()
 const updater = useUpdater()
 const toast = useToast()
+
+/** Formulaire GitHub de création d'un jeton fine-grained, nom et droits déjà remplis. */
+const NEW_TOKEN_URL = `https://github.com/settings/personal-access-tokens/new?${new URLSearchParams({
+  name: 'RunnerDeck',
+  description: 'Gestion des runners GitHub Actions',
+  administration: 'write',
+  actions: 'read',
+})}`
 
 const account = ref<Account | null>(null)
 const tokenAlert = computed(() => tokenWarning(account.value?.days_left ?? null))
@@ -104,8 +113,14 @@ async function saveSettings() {
           </div>
           <form v-else class="space-y-3" @submit.prevent="saveToken">
             <p class="text-sm text-muted">
-              Crée un jeton fine-grained limité à tes dépôts, avec les droits
-              « Administration : lecture et écriture » et « Actions : lecture ».
+              <a
+                :href="NEW_TOKEN_URL"
+                class="text-primary hover:underline"
+                @click.prevent="openUrl(NEW_TOKEN_URL)"
+              >Crée un jeton fine-grained sur GitHub</a>
+              avec les droits « Administration : lecture et écriture » et « Actions : lecture ».
+              Le lien ouvre le formulaire avec ces droits déjà remplis : il te reste à choisir tes dépôts
+              et la durée de validité, puis à coller le jeton ici.
               Il est rangé dans le Gestionnaire d'identification Windows et n'est jamais affiché.
             </p>
             <UFormField label="Jeton">
