@@ -29,7 +29,8 @@ arrêter des runners, sans ligne de commande.
   mesurés toutes les 5 secondes environ quand la fenêtre est ouverte. Voir plus bas.
 - CPU et mémoire des runners des autres machines, grâce à un serveur de mesures à installer avec
   Docker, relié à chaque RunnerDeck (ou à un agent sur les machines Linux sans l'appli) : voir [deploy/README.md](deploy/README.md).
-- Icône dans la barre des tâches : infobulle « N occupés / M libres », menu rapide.
+- Icône dans la barre des tâches : infobulle « N occupés / M libres », menu rapide, pastille
+  orange quand un runner de ce PC exécute un job.
   Fermer la fenêtre la cache ; les runners tournent de toute façon comme services.
 - Démarrage avec Windows (réglage, activé par défaut) : fenêtre cachée, sans UAC.
 - Une seule actualisation, faite en tâche de fond : la page affiche le résultat sans interroger
