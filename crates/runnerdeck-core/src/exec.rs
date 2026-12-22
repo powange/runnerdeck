@@ -4,6 +4,7 @@ use crate::redact::redact;
 use crate::{Error, Result};
 use async_trait::async_trait;
 use std::process::Stdio;
+use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
 #[derive(Debug, Clone)]
@@ -78,10 +79,28 @@ fn decode_oem(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// Délai par défaut d'une commande : un `wsl.exe` qui ne répond plus ne doit pas bloquer l'appli.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(90);
+/// Délai des opérations longues : installation de Docker, dépendances du runner, enregistrement.
+pub const LONG_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+
 /// Exécute `program args…`, en écrivant éventuellement `stdin` (le seul canal autorisé pour un jeton).
 #[async_trait]
 pub trait Exec: Send + Sync {
-    async fn run(&self, program: &str, args: &[String], stdin: Option<&[u8]>) -> Result<Output>;
+    /// Exécution avec le délai par défaut.
+    async fn run(&self, program: &str, args: &[String], stdin: Option<&[u8]>) -> Result<Output> {
+        self.run_timeout(program, args, stdin, DEFAULT_TIMEOUT)
+            .await
+    }
+
+    /// Exécution limitée à `timeout` : au-delà, le processus est tué et `Error::Timeout` renvoyée.
+    async fn run_timeout(
+        &self,
+        program: &str,
+        args: &[String],
+        stdin: Option<&[u8]>,
+        timeout: Duration,
+    ) -> Result<Output>;
 
     /// Comme `run`, avec des variables d'environnement secrètes (jamais dans la ligne de commande).
     async fn run_env(
@@ -110,7 +129,13 @@ impl SystemExec {
 
 #[async_trait]
 impl Exec for SystemExec {
-    async fn run(&self, program: &str, args: &[String], stdin: Option<&[u8]>) -> Result<Output> {
+    async fn run_timeout(
+        &self,
+        program: &str,
+        args: &[String],
+        stdin: Option<&[u8]>,
+        timeout: Duration,
+    ) -> Result<Output> {
         let _guard = if program.eq_ignore_ascii_case("wsl.exe") {
             Some(self.wsl_lock.lock().await)
         } else {
@@ -132,12 +157,16 @@ impl Exec for SystemExec {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        let mut child = cmd.spawn()?;
-        if let (Some(data), Some(mut pipe)) = (stdin, child.stdin.take()) {
-            pipe.write_all(data).await?;
-            pipe.shutdown().await?;
-        }
-        let out = child.wait_with_output().await?;
+        let work = async {
+            let mut child = cmd.spawn()?;
+            if let (Some(data), Some(mut pipe)) = (stdin, child.stdin.take()) {
+                pipe.write_all(data).await?;
+                pipe.shutdown().await?;
+            }
+            // `kill_on_drop` : si le délai expire, le futur est abandonné et le processus tué.
+            Ok::<_, Error>(child.wait_with_output().await?)
+        };
+        let out = with_timeout(program, args, timeout, work).await?;
         Ok(Output {
             code: out.status.code(),
             stdout: out.stdout,
@@ -166,12 +195,32 @@ impl Exec for SystemExec {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        let out = cmd.spawn()?.wait_with_output().await?;
+        let work = async { Ok::<_, Error>(cmd.spawn()?.wait_with_output().await?) };
+        let out = with_timeout(program, args, LONG_TIMEOUT, work).await?;
         Ok(Output {
             code: out.status.code(),
             stdout: out.stdout,
             stderr: out.stderr,
         })
+    }
+}
+
+async fn with_timeout<T>(
+    program: &str,
+    args: &[String],
+    timeout: Duration,
+    work: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    match tokio::time::timeout(timeout, work).await {
+        Ok(r) => r,
+        Err(_) => {
+            let command = redact(&summarize(program, args));
+            tracing::warn!(%command, secs = timeout.as_secs(), "commande abandonnée : délai dépassé");
+            Err(Error::Timeout {
+                command,
+                secs: timeout.as_secs(),
+            })
+        }
     }
 }
 
@@ -206,7 +255,18 @@ pub async fn run_checked(
     args: &[String],
     stdin: Option<&[u8]>,
 ) -> Result<Output> {
-    let out = exec.run(program, args, stdin).await?;
+    run_checked_timeout(exec, program, args, stdin, DEFAULT_TIMEOUT).await
+}
+
+/// `run_checked` avec un délai choisi.
+pub async fn run_checked_timeout(
+    exec: &dyn Exec,
+    program: &str,
+    args: &[String],
+    stdin: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<Output> {
+    let out = exec.run_timeout(program, args, stdin, timeout).await?;
     if out.success() {
         Ok(out)
     } else {
@@ -298,11 +358,12 @@ pub mod mock {
 
     #[async_trait]
     impl Exec for MockExec {
-        async fn run(
+        async fn run_timeout(
             &self,
             program: &str,
             args: &[String],
             stdin: Option<&[u8]>,
+            _timeout: Duration,
         ) -> Result<Output> {
             let call = Call {
                 program: program.into(),
@@ -379,6 +440,18 @@ mod tests {
             summarize("wsl.exe", &args),
             "wsl.exe -d Ubuntu --exec bash -c (script) bash x"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn delai_depasse_tue_la_commande() {
+        let exec = SystemExec::new();
+        let start = std::time::Instant::now();
+        let r = exec
+            .run_timeout("sleep", &["5".into()], None, Duration::from_millis(200))
+            .await;
+        assert!(matches!(r, Err(Error::Timeout { secs: 0, .. })), "{r:?}");
+        assert!(start.elapsed() < Duration::from_secs(2));
     }
 
     #[test]

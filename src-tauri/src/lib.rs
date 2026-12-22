@@ -1,7 +1,9 @@
+mod autostart;
 mod commands;
 mod docker_guard;
 mod elevate;
 mod keepalive;
+mod refresh;
 mod state;
 mod tray;
 
@@ -53,6 +55,10 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![autostart::HIDDEN_ARG]),
+        ))
         .setup(|app| {
             let paths = app.path();
             let config_path = paths.app_config_dir()?.join("config.toml");
@@ -62,6 +68,7 @@ pub fn run() {
                 tracing::error!("configuration illisible, valeurs par défaut utilisées : {e}");
                 Config::default()
             });
+            let start_with_windows = config.start_with_windows;
             app.manage(AppState {
                 config_path,
                 cache_dir: data.join("cache"),
@@ -71,9 +78,17 @@ pub fn run() {
                 keepalive: Mutex::new(None),
                 docker_guard: Mutex::new(Default::default()),
                 op_lock: tokio::sync::Mutex::new(()),
+                last_update: Mutex::new(None),
+                token: Mutex::new(Default::default()),
+                org_repos: Mutex::new(Default::default()),
             });
+            autostart::sync(app.handle(), start_with_windows);
+            // Lancée à l'ouverture de session : la fenêtre reste cachée, l'icône suffit.
+            if !std::env::args().any(|a| a == autostart::HIDDEN_ARG) {
+                tray::show_main(app.handle());
+            }
             tray::build(app.handle())?;
-            tray::spawn_refresh_loop(app.handle().clone());
+            refresh::spawn_loop(app.handle().clone());
             tracing::info!("RunnerDeck {} démarré", env!("CARGO_PKG_VERSION"));
             Ok(())
         })
@@ -102,6 +117,7 @@ pub fn run() {
             commands::runner_service,
             commands::runners_service_all,
             commands::runner_logs,
+            commands::disk_cleanup,
             commands::windows_prereqs,
             commands::windows_setup,
             docker_guard::docker_guard_status,

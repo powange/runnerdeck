@@ -2,7 +2,7 @@ import { check, type Update } from '@tauri-apps/plugin-updater'
 import { relaunch } from '@tauri-apps/plugin-process'
 import { getVersion } from '@tauri-apps/api/app'
 import { invoke } from '@tauri-apps/api/core'
-import type { RunnerView } from '~/types'
+import type { RunnersUpdate } from '~/types'
 
 const ONE_HOUR = 60 * 60 * 1000
 const IDLE_POLL = 30 * 1000
@@ -55,7 +55,8 @@ function onProgress(event: { event: string, data?: { contentLength?: number, chu
 
 /** Nombre de runners créés par l'appli (WSL ou Windows) qui exécutent un job. */
 async function localBusy(): Promise<number> {
-  const list = await invoke<RunnerView[]>('runners_list')
+  // Actualisation forcée : l'état publié par la boucle de fond peut dater de 30 s.
+  const { runners: list } = await invoke<RunnersUpdate>('runners_list', { force: true })
   return list.filter(r => r.kind !== 'remote' && r.status === 'busy').length
 }
 

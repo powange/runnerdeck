@@ -56,6 +56,12 @@ pub struct Config {
     pub win_default_labels: Vec<String>,
     /// Dépôts ou organisations suivis même sans runner local (pour voir le GEEKOM, par exemple).
     pub watched_scopes: Vec<Scope>,
+    /// Lancer RunnerDeck à l'ouverture de session Windows (fenêtre cachée).
+    pub start_with_windows: bool,
+    /// Nettoyage Docker et journaux chaque semaine, sans arrêter les runners.
+    pub weekly_cleanup: bool,
+    /// Date du dernier nettoyage (secondes depuis 1970).
+    pub last_cleanup: Option<u64>,
     pub runners: Vec<LocalRunner>,
 }
 
@@ -70,6 +76,9 @@ impl Default for Config {
             win_name_prefix: "pc-win".into(),
             win_default_labels: vec!["pc".into(), "windows".into()],
             watched_scopes: vec![],
+            start_with_windows: true,
+            weekly_cleanup: false,
+            last_cleanup: None,
             runners: vec![],
         }
     }

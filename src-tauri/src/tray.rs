@@ -1,8 +1,7 @@
 //! Icône de la barre des tâches : infobulle « N occupés / M libres » et menu rapide.
 
-use crate::commands::{collect_runners, service_all};
+use crate::commands::service_all;
 use crate::state::AppState;
-use runnerdeck_core::state::summary;
 use runnerdeck_core::wsl::ServiceAction;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -51,6 +50,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
                     if let Err(e) = service_all(&state, action).await {
                         tracing::warn!("action groupée en échec : {e}");
                     }
+                    let _ = crate::refresh::refresh_now(&app).await;
                 });
             }
             "quit" => app.exit(0),
@@ -72,34 +72,4 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     }
     builder.build(app)?;
     Ok(())
-}
-
-/// Boucle de fond : met à jour l'infobulle à l'intervalle des réglages.
-pub fn spawn_refresh_loop(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        loop {
-            let state = app.state::<AppState>();
-            let secs = state.config().refresh_seconds.max(5);
-            // Pendant un ajout ou une suppression, on laisse WSL à l'opération en cours.
-            if state.op_lock.try_lock().is_err() {
-                tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
-                continue;
-            }
-            crate::docker_guard::tick(&state).await;
-            if let Ok(views) = collect_runners(&state).await {
-                let (busy, idle) = summary(&views);
-                let paused = !state.docker_guard.lock().unwrap().paused.is_empty();
-                let text = if paused {
-                    "RunnerDeck : en pause, Docker Desktop ne répond pas".to_owned()
-                } else {
-                    format!("RunnerDeck : {busy} occupés / {idle} libres")
-                };
-                if let Some(tray) = app.tray_by_id(TRAY_ID) {
-                    let _ = tray.set_tooltip(Some(text));
-                }
-            }
-            crate::keepalive::refresh(&app);
-            tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
-        }
-    });
 }

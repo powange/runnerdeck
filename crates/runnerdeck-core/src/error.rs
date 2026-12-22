@@ -21,6 +21,8 @@ pub enum Error {
         code: Option<i32>,
         stderr: String,
     },
+    #[error("la commande « {command} » n'a pas répondu en {secs} s ; elle a été arrêtée")]
+    Timeout { command: String, secs: u64 },
     #[error("WSL : {0}")]
     Wsl(String),
     #[error("Gestionnaire d'identification : {0}")]
